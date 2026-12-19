@@ -20,7 +20,8 @@ $marketFiles = @(
     'plugins\white-dragon\assets\dragon.png',
     'plugins\white-dragon\runtime\DragonQuota.Plugin.dll',
     'plugins\white-dragon\assets\fonts\ResourceHanRoundedCN-Regular.ttf',
-    'plugins\white-dragon\assets\fonts\Resource-Han-Rounded-OFL.txt'
+    'plugins\white-dragon\assets\fonts\Resource-Han-Rounded-OFL.txt',
+    'plugins\white-dragon\plugin.json'
 )
 
 function Get-CodexExecutable {
@@ -107,9 +108,12 @@ if (-not $Uninstall) {
         throw 'Missing the startup component. Extract the release ZIP or run build.ps1 first.'
     }
     $manifest = Get-Content -LiteralPath (Join-Path $payload $marketFiles[1]) -Raw -Encoding UTF8 | ConvertFrom-Json
+    $portable = Get-Content -LiteralPath (Join-Path $payload 'plugins\white-dragon\plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $catalog = Get-Content -LiteralPath (Join-Path $payload $marketFiles[0]) -Raw -Encoding UTF8 | ConvertFrom-Json
     $pluginAssembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload $marketFiles[3]))
     if ($catalog.name -ne $marketName -or $manifest.name -ne 'white-dragon' -or
+        $portable.name -ne $manifest.name -or $portable.version -ne $manifest.version -or
+        $catalog.plugins[0].name -ne $manifest.name -or $catalog.plugins[0].source.path -ne './plugins/white-dragon' -or
         $pluginAssembly.Name -ne 'DragonQuota.Plugin' -or $pluginAssembly.Version.ToString(3) -ne $manifest.version) {
         throw 'The White Dragon catalog, plugin manifest and DLL do not match.'
     }
@@ -157,7 +161,7 @@ try {
             $installedFiles += $marketFiles | ForEach-Object { Join-Path $marketplace $_ }
         } else {
             # Codex needs the manifests intact to list the registered source on a retry.
-            $installedFiles += $marketFiles | Select-Object -Skip 2 | ForEach-Object { Join-Path $marketplace $_ }
+            $installedFiles += $marketFiles | Where-Object { $_ -notlike '*.json' } | ForEach-Object { Join-Path $marketplace $_ }
         }
         foreach ($file in $installedFiles) {
             if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }

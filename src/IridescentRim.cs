@@ -13,6 +13,8 @@ namespace DragonQuota
         private readonly double _start;
         private readonly Dictionary<Color, Brush> _accents = new Dictionary<Color, Brush>();
         private bool _animating;
+        private bool _visible;
+        private bool _enabled = true;
 
         public LinearGradientBrush Brush { get; private set; }
         public Brush Ink { get; private set; }
@@ -51,6 +53,15 @@ namespace DragonQuota
             AddStop(ink, "#79511D", .63);
             AddStop(ink, "#4F386D", .81);
             AddStop(ink, "#382A54", 1);
+            if (PanelTheme.Dark)
+            {
+                ink.GradientStops.Clear();
+                AddStop(ink, "#EDE6FF", 0);
+                AddStop(ink, "#DBCCFF", .25);
+                AddStop(ink, "#B3E9FA", .5);
+                AddStop(ink, "#FFDBAF", .75);
+                AddStop(ink, "#EDE6FF", 1);
+            }
             Ink = ink;
 
             var quota = new LinearGradientBrush {
@@ -63,13 +74,23 @@ namespace DragonQuota
             AddStop(quota, "#9F5616", .6);
             AddStop(quota, "#197C83", .8);
             AddStop(quota, "#2857C1", 1);
+            if (PanelTheme.Dark)
+            {
+                quota.GradientStops.Clear();
+                AddStop(quota, "#92CAFF", 0);
+                AddStop(quota, "#C8A6FF", .22);
+                AddStop(quota, "#FFA5D8", .4);
+                AddStop(quota, "#FFDDA2", .6);
+                AddStop(quota, "#69E4DE", .8);
+                AddStop(quota, "#92CAFF", 1);
+            }
             QuotaInk = quota;
         }
 
         public Brush Accent(Brush color)
         {
             var solid = color as SolidColorBrush;
-            if (solid == null) return color;
+            if (solid == null || PanelTheme.Dark) return color;
             Brush cached;
             if (_accents.TryGetValue(solid.Color, out cached)) return cached;
 
@@ -82,9 +103,16 @@ namespace DragonQuota
             return gradient;
         }
 
+        public void Enable(bool enabled)
+        {
+            _enabled = enabled;
+            SetVisible(_visible);
+        }
+
         public void SetVisible(bool visible)
         {
-            bool animate = visible && SystemParameters.ClientAreaAnimation;
+            _visible = visible;
+            bool animate = _enabled && visible && SystemParameters.ClientAreaAnimation;
             if (_animating == animate) return;
             _animating = animate;
             if (!animate)

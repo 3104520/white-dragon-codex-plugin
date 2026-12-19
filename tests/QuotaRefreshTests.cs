@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Threading;
 using System.Text;
 using DragonQuota;
 
@@ -14,7 +16,9 @@ internal static class QuotaRefreshTests
         FailedRequestBacksOff();
         CrossingResetRefreshes();
         DuplicateLogRecords(args[0]);
-        Console.WriteLine("Passed quota cadence, source ordering, retry, reset and session-log tests.");
+        CatalogAndCapabilities();
+        SessionSignals(args[0]);
+        Console.WriteLine("Passed cadence, source ordering, retry, reset, session events, plugin inventory and API read tests.");
     }
 
     private static void RefreshCadence()
@@ -84,6 +88,61 @@ internal static class QuotaRefreshTests
         File.AppendAllText(path, Event(Start.AddSeconds(6), 31) + Environment.NewLine);
         var changed = monitor.Read(null).Quota;
         Check(changed.At == Start.AddSeconds(6) && changed.Short.Remaining == 69, "incremental session log change");
+    }
+
+    private static void CatalogAndCapabilities()
+    {
+        var current = CodexUsage.ReadQuotaResult(CodexUsage.Parse(
+            @"{""ordinaryUsageAllowed"":false,""rateLimitResetCredits"":{""availableCount"":2},
+                ""rateLimitsByLimitId"":{
+                    ""codex"":{""primary"":{""usedPercent"":83,""windowDurationMins"":10080},
+                        ""secondary"":{""usedPercent"":96,""windowDurationMins"":300},
+                        ""individualLimit"":{""remainingPercent"":48,""limit"":""200""}},
+                    ""alias"":{""primary"":{""usedPercent"":20},""individualLimit"":{""remainingPercent"":100,""limit"":""unlimited""}}
+                }}"), Start);
+        Check(current.Id == "codex" && current.Short.Minutes == 300 && current.Short.Remaining == 4 &&
+            current.Long.Minutes == 10080 && current.Long.Remaining == 17, "main bucket and window order");
+        Check(current.ResetCredits == 2 && current.OrdinaryUsageAllowed == false && current.IndividualRemaining == 48 &&
+            current.OtherPools.Length == 1 && current.OtherPools[0].IndividualRemaining == null, "account metadata and unlimited filter");
+        var fallback = CodexUsage.ReadQuotaResult(CodexUsage.Parse(
+            @"{""rateLimits"":{""secondary"":{""usedPercent"":5,""windowDurationMins"":10080}}}"), Start);
+        Check(fallback.Long.Remaining == 95 && fallback.Short == null && fallback.ResetCredits == null &&
+            fallback.OrdinaryUsageAllowed == null, "legacy and single window");
+        Check(CodexUsage.ReadQuotaResult(null, Start) == null, "unavailable data is not 100 percent");
+        var plugins = PluginCatalog.Parse(@"{""installed"":[{""name"":""beta"",""enabled"":false},
+            {""installed"":false,""name"":""uninstalled""},{""enabled"":true,""name"":""alpha"",""version"":""1.2.3""}],
+            ""available"":[{""name"":""other""}]}");
+        Check(plugins.Length == 2 && plugins[0].Name == "alpha" && plugins[0].Enabled &&
+            plugins[0].Version == "1.2.3" && !plugins[1].Enabled, "installed and disabled plugins");
+        Check(PluginCatalog.Parse("{}") == null && PluginCatalog.Parse(@"{""installed"":[]}").Length == 0,
+            "empty inventory vs unavailable");
+    }
+
+    private static void SessionSignals(string directory)
+    {
+        string path = Path.Combine(directory, "rollout-quota-test.jsonl");
+        using (var monitor = new SessionMonitor(directory))
+        {
+            monitor.Watch();
+            monitor.Read(null);
+            var watch = Stopwatch.StartNew();
+            var record = Event(Start.AddSeconds(12), 90);
+            File.AppendAllText(path, record.Substring(0, 50));
+            while (!monitor.TakeChange() && watch.ElapsedMilliseconds < 3000) Thread.Sleep(5);
+            Check(watch.ElapsedMilliseconds < 3000, "file watcher received append");
+            Check(monitor.Read(null).Quota.Short.Remaining == 69, "partial line deferred");
+            File.AppendAllText(path, record.Substring(50) + Environment.NewLine);
+            var call = @"{""timestamp"":""2026-11-28T00:00:15Z"",""type"":""response_item"",
+                ""payload"":{""type"":""function_call"",""call_id"":""test1"",""name"":""read"",""namespace"":""mcp__demo""}}".Replace("\r","").Replace("\n","");
+            File.AppendAllLines(path, new[] { call, call,
+                @"{""timestamp"":""2026-11-28T00:00:16Z"",""type"":""token_usage_record"",""payload"":{""model"":""test-model"",""usage"":{""total_tokens"":130}}}" });
+            var result = monitor.Read(null);
+            Check(result.Quota.Short.Remaining == 10, "consume completed line");
+            var usage = result.Select(null);
+            Check(usage.Tools == 1 && usage.NamedTools[0].Key == "mcp__demo.read" &&
+                usage.Model == "test-model" && usage.ContextUsed == 130, "deduplicate, keep namespace, read model");
+            Console.WriteLine("Local watcher + fixture parsing: " + watch.ElapsedMilliseconds + " ms (no UI poll).");
+        }
     }
 
     private static string Event(DateTimeOffset at, int used)

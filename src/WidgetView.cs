@@ -35,9 +35,13 @@ namespace DragonQuota
         private readonly Ellipse _smallThought;
         private readonly Path _outline;
         private readonly Path _glaze;
-        private readonly IridescentRim _rim = new IridescentRim(strong: true);
+        private IridescentRim _rim = new IridescentRim(strong: true);
         private readonly ScaleTransform _breath = new ScaleTransform(1, 1);
         private readonly ScaleTransform _squash = new ScaleTransform(1, 1);
+        private readonly TranslateTransform _hop = new TranslateTransform();
+        private readonly RotateTransform _tilt = new RotateTransform();
+        private DragonPose _lastPose;
+        private bool _motion = true;
         private readonly TranslateTransform _bubbleLift = new TranslateTransform();
         private readonly DragonArt _art;
         private bool _dragging;
@@ -60,15 +64,15 @@ namespace DragonQuota
 
             Bubble = new Canvas { Cursor = System.Windows.Input.Cursors.Hand, RenderTransform = _bubbleLift };
             _outline = new Path {
-                Data = Geometry.Parse("M 132 5 C 200 3 260 27 272 64 C 287 107 242 139 171 146 C 98 154 35 138 12 108 C -13 76 9 39 50 22 C 74 12 101 6 132 5 Z"),
+                Data = Geometry.Parse("M139,4 C230,4 274,20 274,76.5 C274,133 230,149 139,149 C48,149 4,133 4,76.5 C4,20 48,4 139,4Z"),
                 Fill = new LinearGradientBrush(ColorOf("#FFFCFF"), ColorOf("#F7F0FE"), 90),
-                Stroke = _rim.Brush, StrokeThickness = 3.8, StrokeLineJoin = PenLineJoin.Round,
-                Effect = new DropShadowEffect { Color = ColorOf("#352154"), BlurRadius = 11, ShadowDepth = 3, Direction = 275, Opacity = .21 }
+                Stroke = _rim.Brush, StrokeThickness = 2.6, StrokeLineJoin = PenLineJoin.Round,
+                Effect = new DropShadowEffect { Color = ColorOf("#352154"), BlurRadius = 12, ShadowDepth = 3, Direction = 275, Opacity = .17 }
             };
             Bubble.Children.Add(_outline);
             Bubble.IsVisibleChanged += (sender, args) => _rim.SetVisible(Bubble.IsVisible);
             _glaze = new Path {
-                Data = Geometry.Parse("M 17 67 C 24 49 45 32 70 23 M 77 20 L 82 18.5"),
+                Data = Geometry.Parse("M 17 54 C 22 35 38 25 54 21 M 61 19 L 66 18"),
                 Stroke = Paint("#E7D8F5"), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false
             };
@@ -92,6 +96,8 @@ namespace DragonQuota
             var motion = new TransformGroup();
             motion.Children.Add(_breath);
             motion.Children.Add(_squash);
+            motion.Children.Add(_tilt);
+            motion.Children.Add(_hop);
             Mascot = new Image {
                 Source = _art.Get(DragonPose.Idle), Stretch = Stretch.Uniform,
                 Cursor = System.Windows.Input.Cursors.Hand, RenderTransform = motion,
@@ -99,20 +105,49 @@ namespace DragonQuota
             };
             RenderOptions.SetBitmapScalingMode(Mascot, BitmapScalingMode.HighQuality);
             Children.Add(Mascot);
+            ApplyTheme();
             ArrangeWidget(new Size(329, 345), new Rect(178, 196, 149, 149),
                 new Rect(15, 5, BubbleWidth, BubbleHeight), BubblePlacement.Above, false, 100);
             ShowBubble(BubbleMode.Closed, false);
             IsVisibleChanged += (sender, args) => SyncBreathing();
         }
 
-        public void ArrangePreview(double scale)
+        public void ApplyTheme()
+        {
+            _rim.SetVisible(false);
+            _rim = new IridescentRim(true);
+            _rim.Enable(_motion);
+            _outline.Stroke = _rim.Brush;
+            _outline.Fill = new LinearGradientBrush(
+                ColorOf(PanelTheme.Dark ? "#322B49" : "#FFFDFF"),
+                ColorOf(PanelTheme.Dark ? "#211D34" : "#F6F1FF"), 88);
+            _glaze.Stroke = Paint(PanelTheme.Dark ? "#675384" : "#E7D9FA");
+            _thought.Fill = _smallThought.Fill = PanelTheme.Paper;
+            _thought.Stroke = _smallThought.Stroke = _rim.Brush;
+            _heading.Foreground = _value.Foreground = _weekly.Foreground = _dialogue.Foreground = _rim.Ink;
+            _context.Foreground = _rim.Accent(PanelTheme.Ink);
+            _tokens.Foreground = _rim.Accent(PanelTheme.Muted);
+            _rim.SetVisible(Bubble.IsVisible);
+        }
+
+        public void SetMotion(bool enabled)
+        {
+            _motion = enabled && SystemParameters.ClientAreaAnimation;
+            _rim.Enable(_motion);
+            if (!_motion) { StopGesture(); ShowBubble(Mode, false); }
+            SyncBreathing();
+        }
+
+        public void ArrangePreview(double scale, double availableWidth = 340)
         {
             const double inset = 8;
-            scale = WidgetLayout.CompactScale(scale);
-            var bubble = new Rect(inset, inset, CompactBubbleWidth * scale, CompactBubbleHeight * scale);
+            bool compact = WidgetLayout.UsesCompactBubble(scale);
+            double w = compact ? CompactBubbleWidth : BubbleWidth, h = compact ? CompactBubbleHeight : BubbleHeight;
+            scale = Math.Min(compact ? WidgetLayout.CompactScale(scale) : scale, (availableWidth - inset * 2) / w);
+            var bubble = new Rect(inset, inset, w * scale, h * scale);
             Mascot.Visibility = Visibility.Collapsed;
             ArrangeWidget(new Size(bubble.Right + inset, bubble.Bottom + inset), new Rect(0, 0, 0, 0),
-                bubble, BubblePlacement.Overlay, true, 100);
+                bubble, BubblePlacement.Overlay, compact, 100);
             ShowBubble(BubbleMode.Limits, false);
         }
 
@@ -142,11 +177,11 @@ namespace DragonQuota
             }
             else
             {
-                LabelAt(_heading, 15, 12, 18, 254, 14);
-                LabelAt(_value, 34, 12, 38, 254, 30);
-                LabelAt(_weekly, 13, 12, 83, 254, 12);
-                LabelAt(_context, 13, 12, 102, 254, 12);
-                LabelAt(_tokens, 12.5, 12, 120, 254, 12);
+                LabelAt(_heading, 15, 31, 15, 216, 14);
+                LabelAt(_value, 35, 12, 34, 254, 30);
+                LabelAt(_weekly, 13, 17, 80, 244, 12);
+                LabelAt(_context, 13, 18, 100, 242, 12);
+                LabelAt(_tokens, 12, 33, 119, 212, 11.5);
                 LabelAt(_dialogue, 16, 38, 51, 202);
                 _dialogue.MaxHeight = 74 * _bubbleScale;
             }
@@ -209,14 +244,44 @@ namespace DragonQuota
 
         public void SetPose(DragonPose pose)
         {
-            Mascot.Source = _art.Get(pose);
+            var sprite = _art.Get(pose);
+            if (Mascot.Source != sprite) Mascot.Source = sprite;
+            if (pose == _lastPose) return;
+            _lastPose = pose;
+            if (!_motion || _dragging || !IsVisible) return;
+            if (pose == DragonPose.Celebrate || pose == DragonPose.Cheer)
+            {
+                double jump = -Math.Min(11, Mascot.Height * .09);
+                var hop = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+                hop.KeyFrames.Add(Frame(0, 0));
+                hop.KeyFrames.Add(Frame(jump, 150));
+                hop.KeyFrames.Add(Frame(0, 340));
+                hop.KeyFrames.Add(Frame(jump * .42, 445));
+                hop.KeyFrames.Add(Frame(0, 570));
+                _hop.BeginAnimation(TranslateTransform.YProperty, hop);
+            }
+            if (pose == DragonPose.Wink || pose == DragonPose.Worried || pose == DragonPose.Thinking)
+            {
+                var tilt = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+                tilt.KeyFrames.Add(Frame(0, 0));
+                tilt.KeyFrames.Add(Frame(pose == DragonPose.Worried ? -3 : 3, 200));
+                tilt.KeyFrames.Add(Frame(0, 650));
+                _tilt.BeginAnimation(RotateTransform.AngleProperty, tilt);
+            }
+        }
+
+        private void StopGesture()
+        {
+            _squash.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _hop.BeginAnimation(TranslateTransform.YProperty, null);
+            _tilt.BeginAnimation(RotateTransform.AngleProperty, null);
         }
 
         public void SetDragging(bool dragging)
         {
             _dragging = dragging;
             Mascot.Cursor = dragging ? System.Windows.Input.Cursors.SizeAll : System.Windows.Input.Cursors.Hand;
-            if (dragging) _squash.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            if (dragging) StopGesture();
             ShowBubble(Mode, false);
             SyncBreathing();
         }
@@ -227,6 +292,7 @@ namespace DragonQuota
             Mode = mode;
             var visibility = mode == BubbleMode.Closed || _dragging ? Visibility.Collapsed : Visibility.Visible;
             Bubble.IsHitTestVisible = visibility == Visibility.Visible;
+            animate &= _motion;
             if (animate && IsLoaded && !_dragging && previous != mode)
             {
                 if (mode == BubbleMode.Closed && Bubble.Visibility == Visibility.Visible)
@@ -278,20 +344,24 @@ namespace DragonQuota
         }
 
         public void SetLimits(QuotaSample quota, LocalUsage local, bool loading, DateTimeOffset now,
-            TurnSummary completion = null, string status = null)
+            TurnSummary completion = null, string status = null, int? warningMinutes = null)
         {
             RateWindow main = quota == null ? null : quota.Short ?? quota.Long;
+            if (warningMinutes.HasValue && quota != null && quota.Long != null && quota.Long.Minutes == warningMinutes)
+                main = quota.Long;
             RateWindow weekly = quota == null || main == quota.Long ? null : quota.Long;
             string pool = quota == null ? "Codex" : quota.Name ?? "Codex";
-            _heading.Text = completion != null ? "本轮已完成" : main == null ? "Codex 额度" :
+            _heading.Text = warningMinutes.HasValue && main != null ? WindowName(main) + "额度偏低" :
+                completion != null ? "本轮已完成" : main == null ? "Codex 额度" :
                 (_compact ? "" : pool + " · ") + WindowName(main) + "额度";
 
             bool resetPassed = main != null && main.ResetsAt.HasValue && main.ResetsAt.Value <= now;
             _value.Inlines.Clear();
-            _value.Foreground = main == null || resetPassed ? _rim.Accent(Muted) : _rim.Ink;
+            _value.Foreground = main == null || resetPassed ? _rim.Accent(PanelTheme.Muted) : _rim.Ink;
             if (main == null || resetPassed)
             {
-                _value.Inlines.Add(new Run(loading ? "读取中…" : resetPassed ? "等待同步" : "额度暂不可用") {
+                _value.Inlines.Add(new Run(loading ? "读取中…" : resetPassed ? "等待同步" :
+                    quota != null && quota.SpendControlReached == true ? "已达支出上限" : "额度暂不可用") {
                     FontSize = Math.Max(14, (_compact ? 18 : 23) * _bubbleScale)
                 });
             }
@@ -303,12 +373,15 @@ namespace DragonQuota
             }
 
             Bubble.ToolTip = (String.IsNullOrEmpty(status) ? "" : status + "\n") + Details(quota, local, now);
+            string blocked = quota == null ? null : quota.SpendControlReached == true ? "已达到支出上限" :
+                quota.OrdinaryUsageAllowed == false ? "常规额度暂不可用" : null;
             if (_compact)
             {
                 _weekly.Text = main == null ? "" : !main.ResetsAt.HasValue ? "重置时间未知" :
                     resetPassed ? "重置后待同步" : "重置 " + LocalTime(main.ResetsAt.Value, now);
                 if (main != null && status != null && status.Contains("缓存"))
                     _weekly.Text = _tight ? "额度缓存" : _weekly.Text + " · 缓存";
+                if (blocked != null) _weekly.Text = blocked;
                 return;
             }
 
@@ -340,10 +413,12 @@ namespace DragonQuota
                 _tokens.Text = (source.Length > 0 ? source : "最近 Codex 会话") + " · " + tokens;
             }
             else _tokens.Text = source;
+            if (blocked != null) _weekly.Text = blocked;
         }
 
         public void Poke()
         {
+            if (!_motion) return;
             var bounceY = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
             bounceY.KeyFrames.Add(Frame(.88, 65));
             bounceY.KeyFrames.Add(Frame(1.085, 170));
@@ -354,7 +429,7 @@ namespace DragonQuota
 
         private void SyncBreathing()
         {
-            bool animate = IsVisible && Mascot.Visibility == Visibility.Visible && !_dragging;
+            bool animate = _motion && IsVisible && Mascot.Visibility == Visibility.Visible && !_dragging;
             if (animate == _breathing) return;
             _breathing = animate;
             if (!animate)
@@ -364,9 +439,10 @@ namespace DragonQuota
             }
             var idle = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
             idle.KeyFrames.Add(Frame(1, 0));
-            idle.KeyFrames.Add(Frame(.976, 700));
-            idle.KeyFrames.Add(Frame(1.019, 1440));
-            idle.KeyFrames.Add(Frame(1, 2180));
+            idle.KeyFrames.Add(Frame(.989, 1200));
+            idle.KeyFrames.Add(Frame(1.008, 2250));
+            idle.KeyFrames.Add(Frame(1, 3400));
+            Timeline.SetDesiredFrameRate(idle, 20);
             _breath.BeginAnimation(ScaleTransform.ScaleYProperty, idle);
         }
 

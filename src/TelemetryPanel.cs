@@ -5,28 +5,36 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 
 namespace DragonQuota
 {
-    internal enum PanelPage { Summary, Context, Settings }
+    internal enum PanelPage { Summary, Context, Plugins, Gallery, Settings }
 
-    internal sealed class TelemetryPanel : Window
+    internal sealed partial class TelemetryPanel : Window
     {
-        public const double PanelWidth = 388;
+        public const double PanelWidth = 404;
         private readonly WidgetSettings _settings;
         private readonly DragonArt _art;
         private readonly Action _changed;
         private readonly Action _refetch;
         private readonly Action _layout;
-        private readonly IridescentRim _rim = new IridescentRim();
+        private IridescentRim _rim = new IridescentRim();
         private readonly DockPanel _layoutRoot = new DockPanel();
         private readonly ScrollViewer _scroller;
         private readonly StackPanel _body = new StackPanel();
         private readonly DockPanel _toolbar = new DockPanel();
-        private readonly StackPanel _footer = new StackPanel { Orientation = Orientation.Horizontal };
+        private readonly UniformGrid _tabs = new UniformGrid { Columns = 5 };
+        private readonly Border _shell;
+        private readonly Action<DragonPose> _preview;
+        private readonly Image _avatar = new Image { Width = 38, Height = 38, Margin = new Thickness(0, 0, 9, 0) };
+        private TextBlock _syncText;
+        private bool _closed;
+        private readonly PluginView _plugins = new PluginView();
+        private bool _cloudQuery;
         private SessionSnapshot _sessions = new SessionSnapshot();
         private LocalUsage _session;
         private QuotaSample _quota;
@@ -35,7 +43,6 @@ namespace DragonQuota
         private DateTimeOffset _copyUntil;
         private bool _loading;
         private DateTimeOffset _at;
-        private Border _badge;
         private ComboBox _sessionPicker;
         private Button _refresh;
         private Button _copy;
@@ -45,19 +52,21 @@ namespace DragonQuota
         private bool _populating;
 
         public PanelPage Page { get; private set; }
-        public double PanelHeight { get { return Page == PanelPage.Settings ? 684 : Page == PanelPage.Context ? 590 : 474; } }
+        public double PanelHeight { get { return Page == PanelPage.Summary ? 510 : Page == PanelPage.Gallery ? 608 : 618; } }
 
-        public TelemetryPanel(WidgetSettings settings, DragonArt art, Action changed, Action refetch, Action layout)
+        public TelemetryPanel(WidgetSettings settings, DragonArt art, Action changed, Action refetch, Action layout, Action<DragonPose> preview = null)
         {
             _settings = settings;
             _art = art;
             _changed = changed;
             _refetch = refetch;
             _layout = layout;
+            _preview = preview ?? (pose => { });
+            _plugins.CloudRequested += () => LoadPlugins(true, true);
             _at = DateTimeOffset.Now;
             Title = "白龙额度详情";
             Width = PanelWidth;
-            Height = 474;
+            Height = PanelHeight;
             ShowInTaskbar = false;
             ShowActivated = true;
             Topmost = true;
@@ -68,38 +77,67 @@ namespace DragonQuota
             Background = Brushes.Transparent;
             UseLayoutRounding = true;
             WidgetFonts.SmoothText(this);
-            var paper = new LinearGradientBrush(Color.FromArgb(251, 255, 252, 247), Color.FromArgb(248, 248, 243, 254), 115);
-            var liner = new Border {
-                BorderBrush = WidgetView.Paint("#B5E8D4AC"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(13),
-                Margin = new Thickness(1), Padding = new Thickness(12, 9, 12, 10), Child = _layoutRoot
+            _shell = new Border {
+                Background = PanelTheme.Surface, BorderBrush = _rim.Brush,
+                BorderThickness = new Thickness(1.6), CornerRadius = new CornerRadius(20),
+                Padding = new Thickness(13, 12, 13, 5), Child = _layoutRoot
             };
-            var shell = new Border {
-                Background = paper, BorderBrush = _rim.Brush, BorderThickness = new Thickness(2),
-                CornerRadius = new CornerRadius(16), Child = liner
+            WidgetFonts.SmoothText(_shell);
+            Content = _shell;
+            RenderOptions.SetBitmapScalingMode(_avatar, BitmapScalingMode.HighQuality);
+            _rim.Enable(_settings.Motion);
+            IsVisibleChanged += (sender, args) => {
+                _rim.SetVisible(IsVisible);
+                if (IsVisible && Page == PanelPage.Plugins) LoadPlugins(false);
             };
-            WidgetFonts.SmoothText(shell);
-            Content = shell;
-            IsVisibleChanged += (sender, args) => _rim.SetVisible(IsVisible);
-            _toolbar.Margin = new Thickness(0, 0, 0, 12);
-            _footer.Margin = new Thickness(0, 12, 0, 0);
+            Closed += (sender, args) => { _closed = true; _rim.SetVisible(false); };
+            _toolbar.Margin = new Thickness(2, 0, 0, 10);
+            var tabFrame = new Border { Background = PanelTheme.Tint, Padding = new Thickness(3),
+                Margin = new Thickness(0, 0, 0, 11), CornerRadius = new CornerRadius(12), Child = _tabs };
             DockPanel.SetDock(_toolbar, Dock.Top);
-            DockPanel.SetDock(_footer, Dock.Bottom);
+            DockPanel.SetDock(tabFrame, Dock.Top);
             _layoutRoot.Children.Add(_toolbar);
-            _layoutRoot.Children.Add(_footer);
+            _layoutRoot.Children.Add(tabFrame);
             _scroller = new ScrollViewer {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = _body
             };
-            var scrollStyle = new Style(typeof(System.Windows.Controls.Primitives.ScrollBar));
-            scrollStyle.Setters.Add(new Setter(WidthProperty, 10.0));
-            _scroller.Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), scrollStyle);
+            PanelTheme.StyleScroll(_scroller);
             _layoutRoot.Children.Add(_scroller);
+            _shell.SizeChanged += (s, e) => {
+                if (e.WidthChanged) _avatar.Visibility = e.NewSize.Width < 340 ? Visibility.Collapsed : Visibility.Visible;
+            };
             PreviewKeyDown += (sender, args) => {
-                if (args.Key != Key.Escape || (_sessionPicker != null && _sessionPicker.IsDropDownOpen)) return;
-                Hide();
+                if (args.Key == Key.Escape && (_sessionPicker == null || !_sessionPicker.IsDropDownOpen)) Hide();
+                else if (args.Key == Key.F5 && Page == PanelPage.Plugins) LoadPlugins(true);
+                else if (args.Key == Key.F5 && !_loading) _refetch();
+                else if (Keyboard.Modifiers == ModifierKeys.Control && args.Key >= Key.D1 && args.Key <= Key.D5)
+                    SetPage((PanelPage)((int)args.Key - (int)Key.D1));
+                else return;
                 args.Handled = true;
             };
             SetPage(PanelPage.Summary);
+        }
+
+        public void SyncAppearance(bool changed)
+        {
+            _rim.Enable(_settings.Motion);
+            if (_preferences != null) _preferences.SetMotion(_settings.Motion);
+            if (changed)
+            {
+                _rim.SetVisible(false);
+                _rim = new IridescentRim();
+                _rim.Enable(_settings.Motion);
+                _rim.SetVisible(IsVisible);
+                _shell.BorderBrush = _rim.Brush;
+                _shell.Background = PanelTheme.Surface;
+                ((Border)_tabs.Parent).Background = PanelTheme.Tint;
+                _plugins.Restyle();
+                double offset = _scroller.VerticalOffset;
+                SetPage(Page);
+                _scroller.ScrollToVerticalOffset(offset);
+            }
+            UpdateHeader();
         }
 
         public void SetPage(PanelPage page)
@@ -107,75 +145,97 @@ namespace DragonQuota
             Page = page;
             _sessionPicker = null;
             _choices = null;
-            _refresh = null;
-            _copy = null;
+            _refresh = _copy = null;
             _preferences = null;
             _contextDetails = null;
             _toolbar.Children.Clear();
-            _footer.Children.Clear();
+            _tabs.Children.Clear();
             _body.Children.Clear();
+            AddHeaderButton("\uE8BB", "关闭面板  Esc", Hide);
+            if (page == PanelPage.Summary) _copy = AddHeaderButton("\uE8C8", "复制额度摘要", CopyQuota);
+            if (page == PanelPage.Plugins)
+                _refresh = AddHeaderButton("\uE72C", "刷新插件列表  F5", () => LoadPlugins(true));
+            else if (page == PanelPage.Summary || page == PanelPage.Context)
+                _refresh = AddHeaderButton("\uE72C", "立即刷新  F5", _refetch);
+            DockPanel.SetDock(_avatar, Dock.Left);
+            _toolbar.Children.Add(_avatar);
+            var heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            heading.Children.Add(Heading("白龙额度", 17));
+            _syncText = PanelTheme.Text("", 11.5, PanelTheme.Muted);
+            heading.Children.Add(_syncText);
+            _toolbar.Children.Add(heading);
 
-            var close = PanelTheme.Button("×", Hide);
-            close.Width = 31;
-            AutomationProperties.SetName(close, "关闭面板");
-            DockPanel.SetDock(close, Dock.Right);
-            _toolbar.Children.Add(close);
-            if (page == PanelPage.Summary)
+            string[] labels = { "概览", "会话", "插件", "表情", "设置" };
+            foreach (PanelPage tab in Enum.GetValues(typeof(PanelPage)))
             {
-                _copy = PanelTheme.Button("复制", CopyQuota);
-                _copy.ToolTip = "复制额度摘要";
-                AutomationProperties.SetName(_copy, "复制额度摘要");
-                _copy.Margin = new Thickness(0, 0, 5, 0);
-                DockPanel.SetDock(_copy, Dock.Right);
-                _toolbar.Children.Add(_copy);
+                string label = labels[(int)tab];
+                var button = PanelTheme.Button(label, () => { if (Page != tab) SetPage(tab); });
+                button.Background = tab == page ? PanelTheme.Paper : Brushes.Transparent;
+                button.Foreground = tab == page ? PanelTheme.Purple : PanelTheme.Muted;
+                button.BorderBrush = tab == page ? PanelTheme.Line : Brushes.Transparent;
+                button.Padding = new Thickness(2, 6, 2, 6);
+                button.ToolTip = label + "   Ctrl+" + ((int)tab + 1);
+                AutomationProperties.SetName(button, label + (tab == page ? "，当前页" : ""));
+                _tabs.Children.Add(button);
             }
-            if (page != PanelPage.Summary)
-            {
-                var back = PanelTheme.Button("‹ 返回", () => SetPage(PanelPage.Summary));
-                back.Margin = new Thickness(0, 0, 9, 0);
-                DockPanel.SetDock(back, Dock.Left);
-                _toolbar.Children.Add(back);
-            }
-            else
-            {
-                var avatar = new Image {
-                    Source = _art.Get(DragonPose.Idle), Width = 31, Height = 31, Margin = new Thickness(0, 0, 7, 0)
-                };
-                RenderOptions.SetBitmapScalingMode(avatar, BitmapScalingMode.HighQuality);
-                DockPanel.SetDock(avatar, Dock.Left);
-                _toolbar.Children.Add(avatar);
-            }
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-            titleRow.Children.Add(Heading(page == PanelPage.Settings ? "挂件设置" :
-                page == PanelPage.Context ? "上下文观察" : "白龙额度", 17));
-            _badge = new Border {
-                Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(6, 3, 6, 3),
-                Background = PanelTheme.Tint, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center,
-                Visibility = page == PanelPage.Summary ? Visibility.Visible : Visibility.Collapsed
-            };
-            titleRow.Children.Add(_badge);
-            _toolbar.Children.Add(titleRow);
-
-            if (page == PanelPage.Summary)
-            {
-                AddFooter(PanelTheme.Button("上下文观察", () => SetPage(PanelPage.Context), true));
-                AddRefresh();
-                AddFooter(PanelTheme.Button("挂件设置", () => SetPage(PanelPage.Settings)));
-            }
-            else if (page == PanelPage.Context)
-            {
-                AddRefresh();
-            }
-            else
+            if (page == PanelPage.Settings)
             {
                 _preferences = new SettingsView(_settings, _art, _changed);
                 _body.Children.Add(_preferences);
-                AddFooter(PanelTheme.Button("完成", () => SetPage(PanelPage.Summary), true));
             }
-
+            if (page == PanelPage.Gallery)
+                _body.Children.Add(new GalleryView(_settings, _art, _changed, _preview));
+            if (page == PanelPage.Plugins)
+            {
+                _body.Children.Add(_plugins);
+                if (IsVisible) LoadPlugins(false);
+            }
             RenderData();
             _scroller.ScrollToTop();
             _layout();
+        }
+
+        private Button AddHeaderButton(string glyph, string name, Action click)
+        {
+            var button = PanelTheme.Button(glyph, click);
+            button.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+            button.FontSize = 14;
+            button.FontWeight = FontWeights.Normal;
+            button.Background = PanelTheme.Paper;
+            button.ToolTip = name;
+            button.MinWidth = button.Height = 32;
+            button.Padding = new Thickness(8, 0, 8, 0);
+            button.Margin = new Thickness(5, 0, 0, 0);
+            AutomationProperties.SetName(button, name);
+            DockPanel.SetDock(button, Dock.Right);
+            _toolbar.Children.Add(button);
+            return button;
+        }
+
+        private async void LoadPlugins(bool force, bool cloud = false)
+        {
+            if (!_plugins.ShouldRefresh(force)) return;
+            _cloudQuery = cloud;
+            _plugins.Loading = true;
+            RenderData();
+            var proxy = _settings.Proxy;
+            var result = await System.Threading.Tasks.Task.Run(() => PluginCatalog.ReadAsync(cloud, proxy));
+            if (_closed) return;
+            _plugins.Finish(result, cloud);
+            _cloudQuery = false;
+            if (Page == PanelPage.Plugins) RenderData();
+        }
+
+        public void UpdateHeader()
+        {
+            bool busy = _session != null && _session.IsWorking(_at);
+            bool quiet = _settings.QuietUntil > _at;
+            _avatar.Source = _art.Get(quiet ? DragonPose.Sleep : busy ? DragonPose.Thinking : DragonPose.Idle);
+            string state = quiet ? "免打扰至 " + _settings.QuietUntil.LocalDateTime.ToString("HH:mm") :
+                busy ? "思考中" : _session == null ? "等待会话" : "待机中";
+            string time = _quotaStatus ?? (_quota == null ? "等待额度" : "已同步 · " + QuotaRefresh.Age(_quota.At, _at));
+            _syncText.Text = state + "   ·   " + time;
+            _syncText.ToolTip = _syncText.Text;
         }
 
         public void UpdateData(SessionSnapshot sessions, LocalUsage session, QuotaSample quota, bool loading, DateTimeOffset now,
@@ -197,40 +257,22 @@ namespace DragonQuota
 
         private void RenderData()
         {
+            UpdateHeader();
             if (_refresh != null)
             {
-                _refresh.Content = _loading ? "刷新中…" : "刷新";
-                _refresh.IsEnabled = !_loading;
+                bool waiting = Page == PanelPage.Plugins ? _plugins.Loading : _loading;
+                _refresh.IsEnabled = !waiting;
+                _refresh.Content = waiting ? "\uE895" : "\uE72C";
             }
             if (_copy != null)
             {
-                _copy.Content = _at < _copyUntil ? _copyMessage : "复制";
+                _copy.Content = _at < _copyUntil ? _copyMessage : "\uE8C8";
                 _copy.IsEnabled = _quota != null;
             }
             if (Page == PanelPage.Summary) RenderSummary();
             if (Page == PanelPage.Context) RenderContext();
+            if (Page == PanelPage.Plugins) _plugins.UpdateSession(_session, _cloudQuery);
             if (_preferences != null) _preferences.UpdateBubblePreview(_quota, _session, _loading, _at, _quotaStatus);
-        }
-
-        private void RenderSummary()
-        {
-            _body.Children.Clear();
-            bool busy = _session != null && _session.IsWorking(_at);
-            _badge.Background = busy ? WidgetView.Paint("#EDE3FA") : PanelTheme.Tint;
-            _badge.Child = PanelTheme.Text(busy ? "处理中" : _session == null ? "等待会话" : "待机中", 10.5, PanelTheme.Purple, true);
-            if (_session != null)
-            {
-                var status = PanelTheme.Row(Muted(_settings.PinnedSession == null ? "最近 Codex 会话" : "已固定 Codex 会话"),
-                    Muted(_session.Model ?? "模型待记录"));
-                status.ToolTip = _session.Model;
-                status.Margin = new Thickness(0, 0, 0, 10);
-                _body.Children.Add(status);
-            }
-            AddContextMeter(_body);
-            _body.Children.Add(PanelTheme.Rule());
-            AddUsage(_body);
-            _body.Children.Add(PanelTheme.Rule());
-            AddQuotas(_body);
         }
 
         private void RenderContext()
@@ -238,7 +280,7 @@ namespace DragonQuota
             if (_sessionPicker != null && _sessionPicker.IsDropDownOpen) return;
             if (_sessionPicker == null)
             {
-                _sessionPicker = new ComboBox { FontFamily = PanelTheme.Font, FontSize = 12, Height = 30, Margin = new Thickness(0, 5, 0, 12) };
+                _sessionPicker = PanelTheme.SessionPicker();
                 AutomationProperties.SetName(_sessionPicker, "选择要观察的 Codex 会话");
                 _sessionPicker.SelectionChanged += (sender, args) => {
                     var item = _sessionPicker.SelectedItem as SessionOption;
@@ -278,6 +320,7 @@ namespace DragonQuota
             _contextDetails.Children.Add(PanelTheme.Rule());
             _contextDetails.Children.Add(Heading("最近轮次"));
             if (_session.RecentTurns.Length == 0) _contextDetails.Children.Add(Muted("尚无已结束的轮次。"));
+            else _contextDetails.Children.Add(TurnChart(_session.RecentTurns));
             foreach (var turn in _session.RecentTurns)
             {
                 string details = turn.Completed ? "+" + PanelTheme.Count(turn.Tokens) + " tok" : "已中断";
@@ -343,30 +386,6 @@ namespace DragonQuota
             _contextDetails.Children.Add(row);
         }
 
-        private void AddQuotas(Panel panel)
-        {
-            string freshness = _quotaStatus ?? (_quota == null ? "" : (_quota.FromService ? "接口 · " : "会话记录 · ") + QuotaRefresh.Age(_quota.At, _at));
-            panel.Children.Add(PanelTheme.Row(Heading("模型剩余额度"), Muted(freshness)));
-            if (_quota == null)
-            {
-                var unavailable = Muted(_loading ? "正在查询 Codex 额度…" : "暂未取得 Codex 额度");
-                unavailable.Margin = new Thickness(0, 9, 0, 0);
-                panel.Children.Add(unavailable);
-                return;
-            }
-            foreach (var pool in new[] { _quota }.Concat(_quota.OtherPools))
-            {
-                string detail = String.IsNullOrWhiteSpace(pool.Plan) ? "" : pool.Plan.ToUpperInvariant();
-                if (pool.At != _quota.At) detail = "接口 · " + QuotaRefresh.Age(pool.At, _at);
-                var name = PanelTheme.Row(Heading(pool.Name ?? "Codex", 12),
-                    Muted(detail));
-                name.Margin = new Thickness(0, 8, 0, 5);
-                panel.Children.Add(name);
-                AddRate(panel, pool.Short);
-                AddRate(panel, pool.Long);
-            }
-        }
-
         private void CopyQuota()
         {
             if (_quota == null) return;
@@ -375,6 +394,11 @@ namespace DragonQuota
             foreach (var pool in new[] { _quota }.Concat(_quota.OtherPools))
             {
                 lines.Add((pool.Name ?? "Codex") + " · " + WidgetView.LocalTime(pool.At, now));
+                if (pool.OrdinaryUsageAllowed == false) lines.Add("常规额度暂不可用");
+                if (pool.SpendControlReached == true) lines.Add("已达到支出上限");
+                if (pool.IndividualRemaining.HasValue)
+                    lines.Add("个人支出限额 · " + (pool.IndividualReset <= now ? "等待同步" : "剩余 " + PanelTheme.Percent(pool.IndividualRemaining)));
+                if (pool.ResetCredits > 0) lines.Add("可用重置次数 · " + pool.ResetCredits);
                 foreach (var window in new[] { pool.Short, pool.Long })
                 {
                     if (window == null) continue;
@@ -387,9 +411,9 @@ namespace DragonQuota
             try
             {
                 Clipboard.SetText(String.Join(Environment.NewLine, lines));
-                _copyMessage = "已复制";
+                _copyMessage = "\uE73E";
             }
-            catch (System.Runtime.InteropServices.ExternalException) { _copyMessage = "重试"; }
+            catch (System.Runtime.InteropServices.ExternalException) { _copyMessage = "\uE711"; }
             _copyUntil = now.AddSeconds(3);
             _copy.Content = _copyMessage;
         }
@@ -421,20 +445,8 @@ namespace DragonQuota
             };
         }
 
-        private void AddRefresh()
-        {
-            _refresh = PanelTheme.Button("刷新", _refetch);
-            AddFooter(_refresh);
-        }
-
-        private void AddFooter(Button item)
-        {
-            item.Margin = new Thickness(0, 0, 7, 0);
-            _footer.Children.Add(item);
-        }
-
         private TextBlock Heading(string text, double size = 13) { return PanelTheme.Text(text, size, _rim.Ink, true); }
-        private TextBlock Muted(string text) { return PanelTheme.Text(text, 11.5, _rim.Accent(PanelTheme.Muted)); }
+        private TextBlock Muted(string text) { return PanelTheme.Text(text, 12, PanelTheme.Muted); }
         private static string Rate(double value) { return value.ToString("0.#", CultureInfo.InvariantCulture) + " tok/s"; }
         private static string ShortId(string id) { return id.Length <= 7 ? id : id.Substring(id.Length - 7); }
 

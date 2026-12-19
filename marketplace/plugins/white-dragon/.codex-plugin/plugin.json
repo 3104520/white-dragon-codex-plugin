@@ -1,12 +1,13 @@
 {
   "name": "white-dragon",
-  "version": "3.2.3",
-  "description": "显示本机 Codex 额度和会话统计的白龙娘挂件。",
+  "version": "4.0.1",
+  "description": "Windows 版 Codex 的静音白龙挂件，显示剩余额度、会话统计和插件状态。",
   "interface": {
     "displayName": "白龙额度",
-    "shortDescription": "随 Codex 启动的静音额度挂件",
-    "longDescription": "白龙娘可在 Codex 窗口内自由摆放。点开气泡查看额度，右键查看会话统计、上下文观察和挂件设置。",
+    "shortDescription": "额度、会话与插件一览，九种表情的白龙陪伴",
+    "longDescription": "在 Windows 版 Codex 窗口里自由拖放白龙。单击查看额度与重置时间，右键查看会话、已安装插件和表情图鉴。支持明暗主题和低额度提醒，需要随附的 Windows 加载组件。",
     "category": "Productivity",
+    "brandColor": "#7758B8",
     "composerIcon": "./assets/dragon.png",
     "logo": "./assets/dragon.png"
   }

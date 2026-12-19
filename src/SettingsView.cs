@@ -1,51 +1,93 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
-using Microsoft.Win32;
 
 namespace DragonQuota
 {
     internal sealed class SettingsView : StackPanel
     {
         private readonly WidgetSettings _settings;
-        private readonly DragonArt _art;
         private readonly WidgetView _bubblePreview;
         private readonly Action _apply;
         private readonly Dictionary<DockCorner, Button> _corners = new Dictionary<DockCorner, Button>();
-        private readonly Dictionary<DragonPose, Image> _pictures = new Dictionary<DragonPose, Image>();
-        private readonly Dictionary<DragonPose, TextBlock> _artStates = new Dictionary<DragonPose, TextBlock>();
-        private readonly TextBlock _artFeedback = PanelTheme.Text("", 11, PanelTheme.Muted);
-
         public SettingsView(WidgetSettings settings, DragonArt art, Action apply)
         {
             _settings = settings;
-            _art = art;
             _apply = apply;
             _bubblePreview = new WidgetView(art) { HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false };
             AutomationProperties.SetName(_bubblePreview, "额度气泡预览");
-            AddSlider("挂件大小", 64, 180, settings.MascotSize, "px", value => settings.MascotSize = value);
+            SetMotion(settings.Motion);
+            AddOptions("配色", new[] { "跟随系统", "云白", "月夜" },
+                new[] { ColorMode.System, ColorMode.Light, ColorMode.Dark }, settings.Theme, value => settings.Theme = value);
+            AddToggle("动作和流光", () => settings.Motion, value => settings.Motion = value, "开启", "关闭");
+            AddSlider("挂件大小", 64, 180, settings.MascotSize, " px", value => settings.MascotSize = value);
+            AddSlider("形象不透明度", 35, 100, settings.Opacity, "%", value => settings.Opacity = value);
             AddBubbleSize();
-            AddSlider("龙娘透明度", 35, 100, settings.Opacity, "%", value => settings.Opacity = value);
-            Children.Add(PanelTheme.Rule());
-            AddQuotaRefresh();
-            Children.Add(PanelTheme.Rule());
-            AddArt();
-            Children.Add(PanelTheme.Rule());
-            AddDialogue();
-            Children.Add(PanelTheme.Rule());
-            AddToggle("输入框下方统计栏", () => settings.ShowStats, value => settings.ShowStats = value, "显示中", "已隐藏");
-            AddToggle("对话完成额度气泡 · 10 秒", () => settings.CompletionBubble, value => settings.CompletionBubble = value, "已开启", "已关闭");
-            AddToggle("思考完呲牙笑彩蛋", () => settings.Celebrate, value => settings.Celebrate = value, "已开启", "已关闭");
-            Children.Add(PanelTheme.Rule());
+            Group("外观");
+            AddToggle("对话完成时弹出额度", () => settings.CompletionBubble, value => settings.CompletionBubble = value, "开启", "关闭");
+            AddToggle("完成时庆祝", () => settings.Celebrate, value => settings.Celebrate = value, "开启", "关闭");
+            AddToggle("剩余 ≤ 10% 时提醒", () => settings.LowAlert, value => settings.LowAlert = value, "开启", "关闭");
+            AddToggle("底部统计栏", () => settings.ShowStats, value => settings.ShowStats = value, "显示", "隐藏");
+            AddOptions("气泡停留时间", new[] { "5 秒", "10 秒", "20 秒" }, new[] { 5, 10, 20 },
+                settings.BubbleSeconds, value => settings.BubbleSeconds = value);
+            AddOptions("前台额度查询间隔", new[] { "10 秒", "15 秒", "60 秒" }, new[] { 10, 15, 60 },
+                settings.QuotaRefreshSeconds, value => settings.QuotaRefreshSeconds = value);
+            _quiet = PanelTheme.Button("", () => {
+                var now = DateTimeOffset.Now;
+                settings.QuietUntil = settings.QuietUntil > now ? DateTimeOffset.MinValue : now.AddMinutes(30);
+                UpdateQuiet();
+                _apply();
+            });
+            Children.Add(_quiet);
+            UpdateQuiet();
+            Group("提醒与同步");
             AddCorners();
-            UpdateArt();
+            var shortcuts = PanelTheme.Text("中键打开设置，Ctrl + 滚轮调整大小。面板内按 Ctrl + 1–5 切换页面，F5 刷新，Esc 收起。", 12, PanelTheme.Muted);
+            shortcuts.TextWrapping = TextWrapping.Wrap;
+            shortcuts.Margin = new Thickness(0, 8, 0, 0);
+            Children.Add(shortcuts);
+            Group("位置与操作");
+            AddDialogue();
+            Group("对白");
+            var about = PanelTheme.Text("白龙额度   v" + typeof(SettingsView).Assembly.GetName().Version.ToString(3), 11, PanelTheme.Muted);
+            about.HorizontalAlignment = HorizontalAlignment.Center;
+            about.Margin = new Thickness(0, 0, 0, 8);
+            Children.Add(about);
             UpdateCorner();
         }
+
+        private readonly Button _quiet;
+        private int _sectionStart;
+
+        private void Group(string section)
+        {
+            var stack = new StackPanel();
+            var title = PanelTheme.Text(section, 14, PanelTheme.Purple, true);
+            title.Margin = new Thickness(0, 0, 0, 10);
+            stack.Children.Add(title);
+            while (Children.Count > _sectionStart)
+            {
+                var child = Children[_sectionStart];
+                Children.RemoveAt(_sectionStart);
+                stack.Children.Add(child);
+            }
+            Children.Add(PanelTheme.Card(stack));
+            _sectionStart = Children.Count;
+        }
+
+        private void UpdateQuiet()
+        {
+            var until = _settings.QuietUntil;
+            bool quiet = until > DateTimeOffset.Now;
+            _quiet.Content = quiet ? "恢复提醒  ·  已暂停至 " + until.LocalDateTime.ToString("HH:mm") : "暂停自动提醒 30 分钟";
+            PanelTheme.Highlight(_quiet, quiet);
+        }
+
+        public void SetMotion(bool enabled) { _bubblePreview.SetMotion(enabled); }
 
         public void UpdateCorner()
         {
@@ -55,23 +97,24 @@ namespace DragonQuota
 
         public void UpdateBubblePreview(QuotaSample quota, LocalUsage session, bool loading, DateTimeOffset now, string status)
         {
+            UpdateQuiet();
             _bubblePreview.SetLimits(quota, session, loading, now, status: status);
         }
 
-        private void AddQuotaRefresh()
+        private void AddOptions<T>(string title, string[] labels, T[] values, T current, Action<T> change)
         {
-            Children.Add(PanelTheme.Text("前台额度查询间隔", 13, bold: true));
-            var row = new UniformGrid { Columns = 3, Margin = new Thickness(0, 6, 0, 10) };
-            var buttons = new Dictionary<int, Button>();
-            foreach (int seconds in new[] { 10, 15, 60 })
+            Children.Add(PanelTheme.Text(title, 12.5, bold: true));
+            var row = new UniformGrid { Columns = values.Length, Margin = new Thickness(0, 6, 0, 10) };
+            for (int i = 0; i < values.Length; i++)
             {
-                var button = PanelTheme.Button(seconds + " 秒", () => {
-                    _settings.QuotaRefreshSeconds = seconds;
-                    foreach (var item in buttons) PanelTheme.Highlight(item.Value, item.Key == seconds);
+                T option = values[i];
+                int index = i;
+                var button = PanelTheme.Button(labels[i], () => {
+                    change(option);
+                    for (int j = 0; j < row.Children.Count; j++) PanelTheme.Highlight((Button)row.Children[j], index == j);
                     _apply();
-                });
-                buttons.Add(seconds, button);
-                PanelTheme.Highlight(button, seconds == _settings.QuotaRefreshSeconds);
+                }, EqualityComparer<T>.Default.Equals(option, current));
+                button.Padding = new Thickness(1, 6, 1, 6);
                 AddCell(row, button);
             }
             Children.Add(row);
@@ -101,9 +144,7 @@ namespace DragonQuota
             var preview = new Border { Child = _bubblePreview, ClipToBounds = true, Margin = new Thickness(0, 0, 0, 10) };
             Action fitPreview = () => {
                 double width = preview.ActualWidth > 0 ? preview.ActualWidth : TelemetryPanel.PanelWidth - 50;
-                double maximum = Math.Max(.65, Math.Min(1.6, (width - 16) / WidgetView.CompactBubbleWidth));
-                double fraction = (_settings.BubbleSize - 65) / 95.0;
-                _bubblePreview.ArrangePreview(.65 + fraction * (maximum - .65));
+                _bubblePreview.ArrangePreview(_settings.BubbleSize / 100.0, Math.Max(150, width));
             };
             preview.SizeChanged += (sender, args) => { if (args.WidthChanged) fitPreview(); };
             var presets = new Dictionary<int, Button>();
@@ -141,91 +182,19 @@ namespace DragonQuota
             AddCell(row, button);
         }
 
-        private void AddArt()
-        {
-            var reset = PanelTheme.Button("恢复默认", () => {
-                _art.UseDefaults();
-                UpdateArt();
-                _artFeedback.Text = "已恢复内置形象";
-                _apply();
-            });
-            Children.Add(PanelTheme.Row(PanelTheme.Text("自定义形象", 13, bold: true), reset));
-            var cards = new UniformGrid { Columns = 2, Margin = new Thickness(0, 6, 0, 0) };
-            AddArtCard(cards, DragonPose.Idle, "更改主形象");
-            AddArtCard(cards, DragonPose.Thinking, "思考差分");
-            AddArtCard(cards, DragonPose.Poke, "戳一戳差分");
-            AddArtCard(cards, DragonPose.Celebrate, "彩蛋差分");
-            Children.Add(cards);
-            _artFeedback.Margin = new Thickness(0, 3, 0, 0);
-            _artFeedback.TextWrapping = TextWrapping.Wrap;
-            Children.Add(_artFeedback);
-        }
-
-        private void AddArtCard(UniformGrid row, DragonPose pose, string label)
-        {
-            var picture = new Image { Width = 35, Height = 35, Margin = new Thickness(0, 0, 7, 0), Stretch = Stretch.Uniform };
-            RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(PanelTheme.Text(label, 11.5, bold: true));
-            var caption = PanelTheme.Text("", 10, PanelTheme.Muted);
-            info.Children.Add(caption);
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
-            content.Children.Add(picture);
-            content.Children.Add(info);
-            var button = PanelTheme.Button(label, () => PickArt(pose));
-            button.Padding = new Thickness(6, 4, 6, 4);
-            button.Content = content;
-            AutomationProperties.SetName(button, label);
-            _pictures[pose] = picture;
-            _artStates[pose] = caption;
-            AddCell(row, button);
-        }
-
-        private void PickArt(DragonPose pose)
-        {
-            var dialog = new OpenFileDialog {
-                Title = "选择挂件图片", CheckFileExists = true,
-                Filter = "图片|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp|所有文件|*.*"
-            };
-            if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-            try
-            {
-                _art.Import(pose, dialog.FileName);
-                UpdateArt();
-                _artFeedback.Text = "已更新形象";
-                _apply();
-            }
-            catch (Exception error)
-            {
-                if (!(error is IOException || error is FormatException || error is NotSupportedException ||
-                    error is InvalidOperationException || error is UnauthorizedAccessException ||
-                    error is System.Runtime.InteropServices.COMException)) throw;
-                _artFeedback.Text = error is InvalidDataException ? error.Message : "图片无法读取，请确认格式或换一张 PNG。";
-            }
-        }
-
-        private void UpdateArt()
-        {
-            foreach (var item in _pictures)
-            {
-                item.Value.Source = _art.Get(item.Key);
-                _artStates[item.Key].Text = _art.IsCustom(item.Key) ? "自定义" :
-                    _art.IsCustom(DragonPose.Idle) ? "跟随主形象" : "内置";
-            }
-        }
-
         private void AddDialogue()
         {
             var count = PanelTheme.Text("", 11, PanelTheme.Muted);
             Children.Add(PanelTheme.Row(PanelTheme.Text("自定义气泡台词", 13, bold: true), count));
             var lines = new ListBox {
-                FontFamily = PanelTheme.Font, FontSize = 11, BorderBrush = PanelTheme.Line, Background = PanelTheme.Paper,
+                FontFamily = PanelTheme.Font, FontSize = 11, BorderBrush = PanelTheme.Line, Background = PanelTheme.Paper, Foreground = PanelTheme.Ink,
                 MinHeight = 30, MaxHeight = 100, Margin = new Thickness(0, 5, 0, 0)
             };
             AutomationProperties.SetName(lines, "已添加台词");
             var entry = new TextBox {
                 FontFamily = PanelTheme.Font, FontSize = 12, MaxLength = 80, Padding = new Thickness(7, 5, 7, 5),
                 Margin = new Thickness(0, 0, 7, 0), BorderBrush = PanelTheme.Line,
+                Background = PanelTheme.Paper, Foreground = PanelTheme.Ink, CaretBrush = PanelTheme.Purple,
                 VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "输入台词后按 Enter 添加"
             };
             AutomationProperties.SetName(entry, "输入自定义台词");
@@ -317,7 +286,8 @@ namespace DragonQuota
 
         private static void AddCell(UniformGrid row, Button button)
         {
-            button.Margin = new Thickness(0, 0, 5, 4);
+            button.Margin = new Thickness(2, 0, 2, 4);
+            button.Padding = new Thickness(1, 6, 1, 6);
             row.Children.Add(button);
         }
     }

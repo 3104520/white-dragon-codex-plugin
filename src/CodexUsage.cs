@@ -25,21 +25,31 @@ namespace DragonQuota
         public RateWindow Long;
         public DateTimeOffset At;
         public bool FromService;
+        public bool? OrdinaryUsageAllowed;
+        public long? ResetCredits;
+        public bool? SpendControlReached;
+        public double? IndividualRemaining;
+        public DateTimeOffset? IndividualReset;
         public QuotaSample[] OtherPools = new QuotaSample[0];
 
         public QuotaSample WithOtherPools(QuotaSample service)
         {
             if (service == null) return this;
             var copy = (QuotaSample)MemberwiseClone();
+            if (!String.Equals(Id, service.Id, StringComparison.OrdinalIgnoreCase)) return this;
             copy.OtherPools = service.OtherPools;
-            if (String.Equals(Id, service.Id, StringComparison.OrdinalIgnoreCase)) copy.Plan = Plan ?? service.Plan;
+            copy.Plan = Plan ?? service.Plan;
+            copy.ResetCredits = service.ResetCredits;
+            copy.OrdinaryUsageAllowed = service.OrdinaryUsageAllowed;
             return copy;
         }
 
         public bool SameWindows(QuotaSample sample)
         {
             return sample != null && String.Equals(Id, sample.Id, StringComparison.OrdinalIgnoreCase) &&
-                SameWindow(Short, sample.Short) && SameWindow(Long, sample.Long);
+                SameWindow(Short, sample.Short) && SameWindow(Long, sample.Long) &&
+                IndividualRemaining == sample.IndividualRemaining && IndividualReset == sample.IndividualReset &&
+                SpendControlReached == sample.SpendControlReached;
         }
 
         private static bool SameWindow(RateWindow a, RateWindow b)
@@ -89,8 +99,15 @@ namespace DragonQuota
                     Send(process, "{\"method\":\"initialized\"}");
                     // A local quota event written during this request may be newer than its response.
                     var requestedAt = DateTimeOffset.Now;
-                    Send(process, "{\"id\":2,\"method\":\"account/rateLimits/read\"}");
-                    return ReadQuotaResult(await ReadResult(process, 2, timeout).ConfigureAwait(false), requestedAt);
+                    Send(process, "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{\"excludeResetCreditDetails\":true}}");
+                    var result = await ReadResult(process, 2, timeout, true).ConfigureAwait(false);
+                    if (GetInt(GetMap(result, "error"), "code") == -32602)
+                    {
+                        // Older app servers accept only a parameterless read.
+                        Send(process, "{\"id\":3,\"method\":\"account/rateLimits/read\"}");
+                        result = await ReadResult(process, 3, timeout).ConfigureAwait(false);
+                    }
+                    return ReadQuotaResult(result, requestedAt);
                 }
                 catch (System.ComponentModel.Win32Exception) { return null; }
                 catch (IOException) { return null; }
@@ -129,7 +146,11 @@ namespace DragonQuota
                 additional.RemoveAt(0);
             }
             if (main != null)
+            {
                 main.OtherPools = additional.FindAll(pool => !String.Equals(pool.Id, main.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+                main.ResetCredits = GetInt(GetMap(result, "rateLimitResetCredits"), "availableCount");
+                main.OrdinaryUsageAllowed = GetValue(result, "ordinaryUsageAllowed") as bool?;
+            }
             return main;
         }
 
@@ -137,7 +158,13 @@ namespace DragonQuota
         {
             var primary = ReadWindow(GetMap(page, "primary"), live);
             var secondary = ReadWindow(GetMap(page, "secondary"), live);
-            if (primary == null && secondary == null) return null;
+            var individual = GetMap(page, live ? "individualLimit" : "individual_limit");
+            var cap = GetString(individual, "limit");
+            double? budget = String.Equals(cap, "unlimited", StringComparison.OrdinalIgnoreCase) ? null :
+                GetNumber(individual, live ? "remainingPercent" : "remaining_percent");
+            if (!(budget >= 0 && budget <= 100)) budget = null;
+            var blocked = GetValue(page, live ? "spendControlReached" : "spend_control_reached") as bool?;
+            if (primary == null && secondary == null && !budget.HasValue && blocked != true) return null;
             if (primary != null && secondary != null && primary.Minutes > 0 &&
                 secondary.Minutes > 0 && primary.Minutes > secondary.Minutes)
             {
@@ -149,6 +176,8 @@ namespace DragonQuota
             return new QuotaSample {
                 Id = id, Name = GetString(page, live ? "limitName" : "limit_name") ?? (id == "codex" ? "Codex" : id),
                 Plan = GetString(page, live ? "planType" : "plan_type"),
+                SpendControlReached = blocked, IndividualRemaining = budget,
+                IndividualReset = budget.HasValue ? ParseUnixTime(GetInt(individual, live ? "resetsAt" : "resets_at")) : null,
                 Short = primary, Long = secondary, At = at, FromService = live
             };
         }
@@ -174,7 +203,7 @@ namespace DragonQuota
             return null;
         }
 
-        private static string FindCodex()
+        internal static string FindCodex()
         {
             foreach (string executable in new[] { "ChatGPT", "Codex" })
             {
@@ -218,7 +247,7 @@ namespace DragonQuota
             pipe.Flush();
         }
 
-        private static async Task<Dictionary<string, object>> ReadResult(Process process, int id, Task timeout)
+        private static async Task<Dictionary<string, object>> ReadResult(Process process, int id, Task timeout, bool errors = false)
         {
             while (!timeout.IsCompleted)
             {
@@ -227,7 +256,7 @@ namespace DragonQuota
                 string json = await line.ConfigureAwait(false);
                 if (json == null) return null;
                 var value = Parse(json);
-                if (GetInt(value, "id") == id) return GetMap(value, "result");
+                if (GetInt(value, "id") == id) return GetMap(value, "result") ?? (errors ? value : null);
             }
             return null;
         }

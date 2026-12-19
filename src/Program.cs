@@ -11,8 +11,8 @@ using System.Windows.Media.Imaging;
 
 [assembly: AssemblyTitle("白龙额度 · Codex 插件")]
 [assembly: AssemblyDescription("由 Codex 启动接入加载的白龙额度插件")]
-[assembly: AssemblyVersion("3.2.3.0")]
-[assembly: AssemblyFileVersion("3.2.3.0")]
+[assembly: AssemblyVersion("4.0.1.0")]
+[assembly: AssemblyFileVersion("4.0.1.0")]
 
 namespace DragonQuota
 {
@@ -104,7 +104,7 @@ namespace DragonQuota
                 At = now, FromService = true
             }, new LocalUsage {
                 ContextUsed = 164500, ContextLimit = 272000, TotalTokens = 7216930, At = now
-            }, false, now);
+            }, false, now, status: "接口 · 刚刚");
             Canvas.SetLeft(view, width - view.Width - 20);
             Canvas.SetTop(view, 29);
             surface.Children.Add(view);
@@ -113,9 +113,9 @@ namespace DragonQuota
 
         private static void RenderPanels(string path)
         {
-            const int width = 824;
-            const int height = 824;
-            var now = DateTimeOffset.Now;
+            const int width = 856;
+            const int height = 668;
+            var now = new DateTimeOffset(2026, 12, 18, 13, 20, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 18)));
             var sample = new LocalUsage {
                 Id = "preview", Model = "GPT-6", At = now, ContextUsed = 63200, ContextLimit = 512000,
                 TotalTokens = 792500, InputTokens = 782200, CacheRead = 699400,
@@ -130,12 +130,14 @@ namespace DragonQuota
             var settings = new WidgetSettings();
             var art = new DragonArt(settings);
             var surface = new Canvas { Width = width, Height = height, Background = WidgetView.Paint("#F1EBF8") };
-            var caption = PanelTheme.Text("白龙额度挂件  ·  功能预览", 13, PanelTheme.Muted, true);
+            var caption = PanelTheme.Text("白龙额度   /   4.0     ·     界面预览，数值为演示数据", 13, PanelTheme.Muted, true);
             Canvas.SetTop(caption, 14);
             Canvas.SetLeft(caption, 17);
             surface.Children.Add(caption);
             RenderPage(surface, PanelPage.Summary, settings, art, sample, quota, now, 16);
-            RenderPage(surface, PanelPage.Settings, settings, art, sample, quota, now, 420);
+            PanelTheme.Apply(ColorMode.Dark);
+            RenderPage(surface, PanelPage.Gallery, settings, art, sample, quota, now, 436);
+            PanelTheme.Apply(ColorMode.Light);
             WritePng(surface, width, height, path);
         }
 
@@ -147,8 +149,9 @@ namespace DragonQuota
             panel.UpdateData(new SessionSnapshot { Recent = new[] { sample }, Quota = quota }, sample, quota, false, now);
             var root = (FrameworkElement)panel.Content;
             panel.Content = null;
+            panel.Close();
             root.Width = TelemetryPanel.PanelWidth;
-            root.Height = page == PanelPage.Settings ? 760 : panel.PanelHeight;
+            root.Height = panel.PanelHeight;
             Canvas.SetLeft(root, x);
             Canvas.SetTop(root, 43);
             surface.Children.Add(root);

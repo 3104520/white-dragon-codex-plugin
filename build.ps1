@@ -65,6 +65,7 @@ try {
 $parameters = @(
     '/nologo', '/platform:x64', '/optimize+', '/langversion:5', '/codepage:65001', "/out:$module",
     "/resource:$assetPath,DragonQuota.Dragon.png",
+    "/resource:$(Join-Path $projectDir 'assets\pearl.png'),DragonQuota.pearl.png",
     "/resource:$(Join-Path $projectDir 'assets\thinking.png'),DragonQuota.thinking.png",
     "/resource:$(Join-Path $projectDir 'assets\poke.png'),DragonQuota.poke.png",
     "/resource:$(Join-Path $projectDir 'assets\celebrate.png'),DragonQuota.celebrate.png",

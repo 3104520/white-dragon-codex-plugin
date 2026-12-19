@@ -22,6 +22,7 @@ $files = @(
     'startup/bin/WhiteDragonStartup.exe',
     'marketplace/.agents/plugins/marketplace.json',
     'marketplace/plugins/white-dragon/.codex-plugin/plugin.json',
+    'marketplace/plugins/white-dragon/plugin.json',
     'marketplace/plugins/white-dragon/assets/dragon.png',
     'marketplace/plugins/white-dragon/assets/fonts/ResourceHanRoundedCN-Regular.ttf',
     'marketplace/plugins/white-dragon/assets/fonts/Resource-Han-Rounded-OFL.txt',

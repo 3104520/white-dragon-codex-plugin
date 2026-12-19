@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace DragonQuota
 {
@@ -38,6 +39,7 @@ namespace DragonQuota
         public TurnSummary LatestCompletion;
         public TurnSummary[] RecentTurns = new TurnSummary[0];
         public KeyValuePair<string, int>[] TopTools = new KeyValuePair<string, int>[0];
+        public KeyValuePair<string, int>[] NamedTools = new KeyValuePair<string, int>[0];
         public QuotaSample Quota;
 
         public double? ContextPercent { get { return ContextUsed.HasValue && ContextLimit > 0 ? 100.0 * ContextUsed / ContextLimit : null; } }
@@ -60,8 +62,11 @@ namespace DragonQuota
         }
     }
 
-    internal sealed class SessionMonitor
+    internal sealed class SessionMonitor : IDisposable
     {
+        private FileSystemWatcher _watcher;
+        private int _dirty;
+        private DateTime _nextWatch;
         private readonly string _root;
         private readonly Dictionary<string, SessionFile> _readers = new Dictionary<string, SessionFile>(StringComparer.OrdinalIgnoreCase);
 
@@ -75,6 +80,41 @@ namespace DragonQuota
                 root = Path.Combine(home, "sessions");
             }
             _root = root;
+        }
+
+        // File notifications are only a wake-up signal. All parsing stays on one background reader.
+        public bool TakeChange() { return Interlocked.Exchange(ref _dirty, 0) != 0; }
+
+        public void Watch()
+        {
+            if (_watcher != null || DateTime.UtcNow < _nextWatch) return;
+            _nextWatch = DateTime.UtcNow.AddSeconds(30);
+            if (!Directory.Exists(_root)) return;
+            try
+            {
+                _watcher = new FileSystemWatcher(_root, "rollout-*.jsonl") {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+                };
+                _watcher.Changed += Signal;
+                _watcher.Created += Signal;
+                _watcher.Renamed += Signal;
+                _watcher.Deleted += Signal;
+                _watcher.Error += (s, e) => Interlocked.Exchange(ref _dirty, 1);
+                _watcher.EnableRaisingEvents = true;
+            }
+            catch (IOException) { Dispose(); }
+            catch (ArgumentException) { Dispose(); }
+            catch (UnauthorizedAccessException) { Dispose(); }
+            catch (System.ComponentModel.Win32Exception) { Dispose(); }
+        }
+
+        private void Signal(object sender, FileSystemEventArgs args) { Interlocked.Exchange(ref _dirty, 1); }
+
+        public void Dispose()
+        {
+            if (_watcher != null) _watcher.Dispose();
+            _watcher = null;
         }
 
         public SessionSnapshot Read(string pinned)
@@ -194,7 +234,8 @@ namespace DragonQuota
                 {
                     _snapshot = _usage.Snapshot();
                     _snapshot.RecentTurns = _rounds.Reverse().ToArray();
-                    _snapshot.TopTools = _toolCounts.OrderByDescending(call => call.Value).ThenBy(call => call.Key).Take(5).ToArray();
+                    _snapshot.NamedTools = _toolCounts.OrderByDescending(call => call.Value).ThenBy(call => call.Key).ToArray();
+                    _snapshot.TopTools = _snapshot.NamedTools.Take(5).ToArray();
                     _changed = false;
                 }
             }
@@ -223,7 +264,8 @@ namespace DragonQuota
                 {
                     string source = CodexUsage.GetString(payload, "source");
                     _usage.Id = CodexUsage.GetString(payload, "id") ?? Path.GetFileNameWithoutExtension(_path);
-                    _excluded = kind != "session_meta" || (source != "vscode" && source != "cli" && source != "appServer" && source != "app_server");
+                    _excluded = kind != "session_meta" || (source != "vscode" && source != "cli" && source != "appServer" &&
+                        source != "app_server" && source != "desktop" && source != "codex_app");
                     return;
                 }
                 DateTimeOffset at;
@@ -276,6 +318,7 @@ namespace DragonQuota
 
             private void ReadTokenRecord(Dictionary<string, object> payload)
             {
+                _usage.Model = CodexUsage.GetString(payload, "model") ?? _usage.Model;
                 _usage.ContextUsed = CodexUsage.GetInt(CodexUsage.GetMap(payload, "usage"), "total_tokens") ?? _usage.ContextUsed;
                 ReadTotals(CodexUsage.GetMap(payload, "thread_token_usage"));
                 if (!_usage.TurnOpen || CodexUsage.GetString(payload, "turn_id") != _turn) return;
@@ -337,6 +380,9 @@ namespace DragonQuota
                 string call = CodexUsage.GetString(payload, "call_id") ?? CodexUsage.GetString(payload, "id");
                 if (call != null && !_calls.Add(call)) return;
                 string name = CodexUsage.GetString(payload, "name") ?? "web_search";
+                string space = CodexUsage.GetString(payload, "namespace");
+                if (!String.IsNullOrWhiteSpace(space) && !name.StartsWith(space + ".", StringComparison.Ordinal))
+                    name = space + "." + name;
                 if (name.Length > 80) name = name.Substring(0, 80);
                 int count;
                 _toolCounts.TryGetValue(name, out count);

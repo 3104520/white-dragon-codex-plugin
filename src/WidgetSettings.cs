@@ -8,7 +8,9 @@ using System.Windows;
 namespace DragonQuota
 {
     internal enum DockCorner { BottomRight, BottomLeft, TopRight, TopLeft }
-    internal enum DragonPose { Idle, Thinking, Poke, Celebrate }
+    // The original values are preserved for settings saved before 4.0.
+    internal enum DragonPose { Idle, Thinking, Poke, Celebrate, Blink, Wink, Sleep, Worried, Cheer }
+    internal enum ColorMode { Light, Dark, System }
 
     internal sealed class WidgetSettings
     {
@@ -24,6 +26,12 @@ namespace DragonQuota
         public bool ShowStats = true;
         public bool CompletionBubble = true;
         public bool Celebrate = true;
+        public bool ClassicArt;
+        public bool Motion = true;
+        public bool LowAlert = true;
+        public int BubbleSeconds = 10;
+        public ColorMode Theme = ColorMode.System;
+        public DateTimeOffset QuietUntil;
         public int QuotaRefreshSeconds = 15;
         public string Proxy;
         public string PinnedSession;
@@ -57,6 +65,15 @@ namespace DragonQuota
                 settings.ShowStats = ReadBool(map, "showStats");
                 settings.CompletionBubble = ReadBool(map, "completionBubble");
                 settings.Celebrate = ReadBool(map, "celebrate");
+                settings.ClassicArt = ReadBool(map, "classicArt", false);
+                settings.Motion = ReadBool(map, "motion");
+                settings.LowAlert = ReadBool(map, "lowAlert");
+                settings.BubbleSeconds = ReadRange(map, "bubbleSeconds", 10, 3, 60);
+                ColorMode theme;
+                if (Enum.TryParse(CodexUsage.GetString(map, "theme"), true, out theme) && Enum.IsDefined(typeof(ColorMode), theme))
+                    settings.Theme = theme;
+                var until = CodexUsage.ParseUnixTime(CodexUsage.GetInt(map, "quietUntil"));
+                if (until.HasValue && until.Value <= DateTimeOffset.UtcNow.AddHours(24)) settings.QuietUntil = until.Value;
                 var interval = CodexUsage.GetInt(map, "quotaRefreshSeconds");
                 if (interval == 10 || interval == 15 || interval == 60) settings.QuotaRefreshSeconds = (int)interval.Value;
                 settings.Proxy = CleanProxy(CodexUsage.GetString(map, "proxy"));
@@ -87,8 +104,11 @@ namespace DragonQuota
                 { "corner", Corner.ToString() }, { "mascotSize", MascotSize }, { "bubbleSize", BubbleSize }, { "opacity", Opacity },
                 { "showStats", ShowStats }, { "completionBubble", CompletionBubble }, { "celebrate", Celebrate },
                 { "quotaRefreshSeconds", QuotaRefreshSeconds },
+                { "classicArt", ClassicArt }, { "motion", Motion }, { "lowAlert", LowAlert },
+                { "theme", Theme.ToString() }, { "bubbleSeconds", BubbleSeconds },
                 { "lines", Lines }, { "customPoses", custom }
             };
+            if (QuietUntil > DateTimeOffset.UtcNow) options["quietUntil"] = QuietUntil.ToUnixTimeSeconds();
             if (Proxy != null) options["proxy"] = Proxy;
             if (PinnedSession != null) options["pinnedSession"] = PinnedSession;
             if (Position.HasValue) options["position"] = new { x = Position.Value.X, y = Position.Value.Y };
@@ -123,10 +143,10 @@ namespace DragonQuota
             return value.HasValue ? (int)Math.Max(minimum, Math.Min(maximum, value.Value)) : fallback;
         }
 
-        private static bool ReadBool(Dictionary<string, object> map, string key)
+        private static bool ReadBool(Dictionary<string, object> map, string key, bool fallback = true)
         {
             var value = CodexUsage.GetValue(map, key);
-            return !(value is bool) || (bool)value;
+            return value is bool ? (bool)value : fallback;
         }
 
         public static string CleanProxy(string text)

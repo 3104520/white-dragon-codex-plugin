@@ -26,6 +26,8 @@ namespace DragonQuota
         private readonly StatsWindow _stats;
         private readonly SessionMonitor _monitor = new SessionMonitor();
         private readonly QuotaRefresh _quota = new QuotaRefresh();
+        private readonly QuotaWarning _warnings = new QuotaWarning();
+        private readonly Companion _companion = new Companion(DateTimeOffset.Now);
         private readonly Random _random = new Random();
         private readonly DispatcherTimer _timer;
         private readonly DispatcherTimer _pointerTimer;
@@ -49,6 +51,11 @@ namespace DragonQuota
 
         private bool _localBusy;
         private DateTimeOffset _nextLocal;
+        private DateTimeOffset _earliestLocal;
+        private DateTimeOffset _checkTheme;
+        private ColorMode _lastTheme;
+        private bool _motion;
+        private int? _warningMinutes;
         private DateTimeOffset _nextPaint;
         private DateTimeOffset _lastCompletion = DateTimeOffset.Now;
         private DateTimeOffset _bubbleUntil;
@@ -64,8 +71,10 @@ namespace DragonQuota
         public WidgetWindow(WidgetSettings settings)
         {
             _settings = settings;
+            PanelTheme.Apply(settings.Theme);
             _art = new DragonArt(settings);
             _view = new WidgetView(_art);
+            _view.SetMotion(settings.Motion);
             using (var process = Process.GetCurrentProcess()) _processId = process.Id;
             Title = "白龙额度挂件";
             Width = _view.Width;
@@ -83,6 +92,19 @@ namespace DragonQuota
             _view.Mascot.MouseLeftButtonDown += StartPress;
             _view.Mascot.MouseLeftButtonUp += EndPress;
             _view.Mascot.MouseRightButtonUp += OpenDetails;
+            _view.Mascot.MouseEnter += (sender, args) => _companion.Wake(DateTimeOffset.Now);
+            _view.Mascot.MouseUp += (sender, args) => {
+                if (args.ChangedButton != MouseButton.Middle) return;
+                OpenPanel(PanelPage.Settings);
+                args.Handled = true;
+            };
+            _view.Mascot.MouseWheel += (sender, args) => {
+                if (Keyboard.Modifiers != ModifierKeys.Control || _drag != null) return;
+                _settings.MascotSize = WidgetLayout.Clamp(_settings.MascotSize + Math.Sign(args.Delta) * 4, 64, 180);
+                if (_panel != null && _panel.IsVisible && _panel.Page == PanelPage.Settings) _panel.SetPage(PanelPage.Settings);
+                ChangeSettings();
+                args.Handled = true;
+            };
             _view.Bubble.MouseLeftButtonUp += (sender, args) => CycleBubble(false);
             _view.Bubble.MouseRightButtonUp += OpenDetails;
 
@@ -99,6 +121,7 @@ namespace DragonQuota
             _saveTimer.Tick += (sender, args) => SaveSettings();
             Closed += (sender, args) => {
                 _closed = true;
+                _monitor.Dispose();
                 _timer.Stop();
                 CancelPress();
                 _pointerTimer.Stop();
@@ -128,10 +151,13 @@ namespace DragonQuota
             }
 
             DateTimeOffset now = DateTimeOffset.Now;
-            if (!_localBusy && now >= _nextLocal) RefreshLocal();
+            if (_host != previousHost) _companion.Wake(now);
+            if (now >= _checkTheme) SyncTheme(now);
+            if (!_localBusy && (now >= _nextLocal || _host != previousHost ||
+                (now >= _earliestLocal && _monitor.TakeChange()))) RefreshLocal();
             RefreshQuota(now, immediate: _host != previousHost);
             UpdateAnimations(now);
-            if (LimitsVisible && now >= _nextPaint) PaintData(now);
+            if ((LimitsVisible || _settings.ShowStats) && now >= _nextPaint) PaintData(now);
             LayoutChildren();
         }
 
@@ -293,6 +319,7 @@ namespace DragonQuota
 
         private void CycleBubble(bool poke)
         {
+            _warningMinutes = null;
             _completion = null;
             _completionSession = null;
             if (poke)
@@ -300,6 +327,7 @@ namespace DragonQuota
                 DateTimeOffset now = DateTimeOffset.Now;
                 _pokes = now - _lastPoke < TimeSpan.FromMilliseconds(620) ? _pokes + 1 : 1;
                 _lastPoke = now;
+                if (_pokes == 2) _companion.Wink(now);
                 _view.Poke();
                 _pokeUntil = now.AddMilliseconds(400);
                 if (_pokes == 3 && _settings.Celebrate)
@@ -352,13 +380,14 @@ namespace DragonQuota
 
         private void OpenBubble(BubbleMode mode, DateTimeOffset now)
         {
-            _bubbleUntil = now.AddSeconds(10);
+            _bubbleUntil = now.AddSeconds(_settings.BubbleSeconds);
             _view.ShowBubble(mode);
             WatchPopup();
         }
 
         private void CloseBubble(bool animate = true)
         {
+            _warningMinutes = null;
             _completion = null;
             _completionSession = null;
             _view.ShowBubble(BubbleMode.Closed, animate);
@@ -382,9 +411,12 @@ namespace DragonQuota
 
         private void OpenPanel(PanelPage page)
         {
+            CloseBubble(false);
+            _companion.Wake(DateTimeOffset.Now);
             if (_panel == null)
             {
-                _panel = new TelemetryPanel(_settings, _art, ChangeSettings, RefreshNow, LayoutChildren);
+                _panel = new TelemetryPanel(_settings, _art, ChangeSettings, RefreshNow, LayoutChildren,
+                    pose => { var at = DateTimeOffset.Now; _companion.Preview(pose, at); UpdatePose(at); });
                 _panel.Deactivated += (sender, args) => Dispatcher.BeginInvoke(new Action(() => {
                     if (_panel.IsVisible && !NativeWindows.BelongsTo(NativeWindows.GetForegroundWindow(), _processId)) _panel.Hide();
                 }), DispatcherPriority.Background);
@@ -398,11 +430,31 @@ namespace DragonQuota
             PaintData(now);
         }
 
+        private void SyncTheme(DateTimeOffset now)
+        {
+            if (now < _checkTheme && _lastTheme == _settings.Theme && _motion == _settings.Motion) return;
+            _checkTheme = now.AddSeconds(8);
+            _lastTheme = _settings.Theme;
+            _motion = _settings.Motion;
+            bool changed = PanelTheme.Apply(_settings.Theme);
+            if (changed)
+            {
+                _view.ApplyTheme();
+                _stats.ApplyTheme();
+                _nextPaint = DateTimeOffset.MinValue;
+            }
+            _view.SetMotion(_settings.Motion);
+            if (_panel != null) _panel.SyncAppearance(changed);
+        }
+
         private void ChangeSettings()
         {
+            SyncTheme(DateTimeOffset.Now);
+            if (_panel != null) _panel.UpdateHeader();
             _session = _sessions.Select(_settings.PinnedSession);
             _stats.UpdateUsage(_session);
-            if (!_settings.CompletionBubble && _completion != null)
+            if ((!_settings.CompletionBubble && _completion != null) ||
+                (!_settings.LowAlert && _warningMinutes.HasValue) || _settings.QuietUntil > DateTimeOffset.Now)
             {
                 CloseBubble();
             }
@@ -475,7 +527,9 @@ namespace DragonQuota
         private async void RefreshLocal()
         {
             _localBusy = true;
-            _nextLocal = DateTimeOffset.Now.AddSeconds(1.8);
+            _monitor.Watch();
+            _nextLocal = DateTimeOffset.Now.AddSeconds(5);
+            _earliestLocal = DateTimeOffset.Now.AddMilliseconds(300);
             try
             {
                 string pin = _settings.PinnedSession;
@@ -505,9 +559,10 @@ namespace DragonQuota
                 _lastCompletion = completed.At;
                 if (IsVisible && now - completed.At < TimeSpan.FromSeconds(25))
                 {
-                    if (_settings.Celebrate) _celebrateUntil = now.AddSeconds(2.6);
-                    if (_settings.CompletionBubble || _settings.Celebrate) _view.Poke();
-                    if (_settings.CompletionBubble)
+                    bool notify = _settings.QuietUntil <= now && !_warningMinutes.HasValue && _drag == null &&
+                        (_panel == null || !_panel.IsVisible);
+                    if (notify && _settings.Celebrate) _celebrateUntil = now.AddSeconds(2.6);
+                    if (notify && _settings.CompletionBubble)
                     {
                         _completion = completed;
                         _completionSession = finishedSession;
@@ -516,8 +571,9 @@ namespace DragonQuota
                     RefreshQuota(now, immediate: true);
                 }
             }
+            if (quotaChanged) CheckWarning(now);
             UpdateAnimations(now);
-            if (LimitsVisible && (quotaChanged || _session != before || now >= _nextPaint)) PaintData(now);
+            if ((LimitsVisible || _settings.ShowStats) && (quotaChanged || _session != before || now >= _nextPaint)) PaintData(now);
         }
 
         internal void UpdateAnimations(DateTimeOffset now)
@@ -528,9 +584,22 @@ namespace DragonQuota
 
         private void UpdatePose(DateTimeOffset now)
         {
-            if (now < _celebrateUntil) _view.SetPose(DragonPose.Celebrate);
-            else if (now < _pokeUntil) _view.SetPose(DragonPose.Poke);
-            else _view.SetPose(_session != null && _session.IsWorking(now) ? DragonPose.Thinking : DragonPose.Idle);
+            _view.SetPose(_companion.Resolve(now, _session != null && _session.IsWorking(now),
+                _settings.Motion && SystemParameters.ClientAreaAnimation, now < _pokeUntil, now < _celebrateUntil,
+                _warningMinutes.HasValue));
+        }
+
+        private void CheckWarning(DateTimeOffset now)
+        {
+            if (!_settings.LowAlert || !IsVisible || _drag != null || _settings.QuietUntil > now ||
+                (_panel != null && _panel.IsVisible)) return;
+            var warning = _warnings.Observe(_quota.Current, now, _settings.QuotaRefreshSeconds);
+            if (warning == null) return;
+            _completion = null;
+            _completionSession = null;
+            _warningMinutes = warning.Minutes;
+            OpenBubble(BubbleMode.Limits, now);
+            UpdatePose(now);
         }
 
         private async void RefreshQuota(DateTimeOffset now, bool immediate = false, bool manual = false)
@@ -547,7 +616,11 @@ namespace DragonQuota
             {
                 now = DateTimeOffset.Now;
                 _quota.Finish(sample, now);
-                if (!_closed && LimitsVisible) PaintData(now);
+                if (!_closed)
+                {
+                    if (sample != null) CheckWarning(now);
+                    if (LimitsVisible || _settings.ShowStats) PaintData(now);
+                }
             }
         }
 
@@ -556,7 +629,8 @@ namespace DragonQuota
             _nextPaint = now.AddSeconds(4);
             var quota = _quota.Current;
             string status = _quota.Status(now, _settings.QuotaRefreshSeconds);
-            if (_view.Mode == BubbleMode.Limits) _view.SetLimits(quota, _completionSession ?? _session, _quota.Pending, now, _completion, status);
+            if (_settings.ShowStats) _stats.UpdateQuota(quota, now, _settings.QuotaRefreshSeconds);
+            if (_view.Mode == BubbleMode.Limits) _view.SetLimits(quota, _completionSession ?? _session, _quota.Pending, now, _completion, status, _warningMinutes);
             if (_panel != null && _panel.IsVisible) _panel.UpdateData(_sessions, _session, quota, _quota.Pending, now, status);
         }
 
