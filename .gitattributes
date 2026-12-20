@@ -1,2 +1,5 @@
 * text=auto
 *.cmd text eol=crlf
+*.bin binary
+*.mjs text eol=lf
+**/insights/unified_bank.json text eol=lf

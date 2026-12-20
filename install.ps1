@@ -21,7 +21,12 @@ $marketFiles = @(
     'plugins\white-dragon\runtime\DragonQuota.Plugin.dll',
     'plugins\white-dragon\assets\fonts\ResourceHanRoundedCN-Regular.ttf',
     'plugins\white-dragon\assets\fonts\Resource-Han-Rounded-OFL.txt',
-    'plugins\white-dragon\plugin.json'
+    'plugins\white-dragon\plugin.json',
+    'plugins\white-dragon\insights\insights.mjs',
+    'plugins\white-dragon\insights\lmfpd.mjs',
+    'plugins\white-dragon\insights\unified_bank.json',
+    'plugins\white-dragon\insights\shared_detector.bin',
+    'plugins\white-dragon\insights\Dubias-MIT.txt'
 )
 
 function Get-CodexExecutable {

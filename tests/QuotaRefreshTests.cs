@@ -18,6 +18,7 @@ internal static class QuotaRefreshTests
         DuplicateLogRecords(args[0]);
         CatalogAndCapabilities();
         SessionSignals(args[0]);
+        UsageAndModels(args[0]);
         Console.WriteLine("Passed cadence, source ordering, retry, reset, session events, plugin inventory and API read tests.");
     }
 
@@ -143,6 +144,73 @@ internal static class QuotaRefreshTests
                 usage.Model == "test-model" && usage.ContextUsed == 130, "deduplicate, keep namespace, read model");
             Console.WriteLine("Local watcher + fixture parsing: " + watch.ElapsedMilliseconds + " ms (no UI poll).");
         }
+    }
+
+    private static void UsageAndModels(string directory)
+    {
+        var decimalRate = CodexUsage.ReadQuota(CodexUsage.Parse(
+            @"{""primary"":{""usedPercent"":12.34,""windowDurationMins"":300}}"), Start, true);
+        var logfileRate = CodexUsage.ReadQuota(CodexUsage.Parse(
+            @"{""primary"":{""used_percent"":33.6,""window_minutes"":300}}"), Start, false);
+        Check(Math.Abs(decimalRate.Short.Remaining - 87.66) < 1e-7 &&
+            Math.Abs(logfileRate.Short.Remaining - 66.4) < 1e-7, "percentage precision");
+        string path = Path.Combine(directory, "rollout-quota-test.jsonl");
+        const string first = @"{""timestamp"":""2026-11-28T00:00:13Z"",""type"":""token_usage_record"",""payload"":{""turn_id"":""a"",""response_id"":""r1"",""model"":""actual"",""usage"":{""total_tokens"":160,""input_tokens"":125,""cached_input_tokens"":100,""output_tokens"":35,""reasoning_output_tokens"":10},""thread_token_usage"":{""total_tokens"":360},""turn_token_usage"":{""total_tokens"":160,""output_tokens"":35}}}";
+        File.WriteAllLines(path, new[] {
+            @"{""type"":""session_meta"",""payload"":{""source"":""desktop"",""id"":""model-test""}}",
+            @"{""timestamp"":""2026-11-28T00:00:10Z"",""type"":""event_msg"",""payload"":{""type"":""task_started"",""turn_id"":""a""}}",
+            @"{""timestamp"":""2026-11-28T00:00:11Z"",""type"":""turn_context"",""payload"":{""turn_id"":""a"",""model"":""selected"",""effort"":""high""}}",
+            @"{""timestamp"":""2026-11-28T00:00:12Z"",""type"":""event_msg"",""payload"":{""type"":""model_rerouted"",""turn_id"":""a"",""to_model"":""redirect""}}",
+            first, first });
+        using (var monitor = new SessionMonitor(directory))
+        {
+            var s = monitor.Read(null).Select(null);
+            Check(s.RequestedModel == "selected" && s.Effort == "high" && s.Model == "actual" &&
+                s.RedirectModel == "redirect" && s.ReportedModel == "actual" && s.ModelHistory.Length == 2,
+                "model sources and reroute");
+            Check(s.CarryTokens == 160 && Math.Abs(s.Speed(Start.AddSeconds(13)).Value - 35d/3) < 0.001 &&
+                s.Speed(Start.AddSeconds(44)) == null, "response velocity and stale timeout");
+            File.AppendAllLines(path, new[] {
+                @"{""timestamp"":""2026-11-28T00:00:14Z"",""type"":""compacted"",""payload"":{}}" });
+            var compacted = monitor.Read(null).Select(null);
+            Check(compacted.Compactions == 1 && compacted.CarryTokens == null, "discard old context on compaction");
+            Check(s.DayResponses == 1 && s.DayTokens == 160 && s.TurnTokens == 160 &&
+                s.TurnOutput == 35 && s.TotalTokens == 360 && s.LastInput - s.LastCached == 25 &&
+                s.LastOutput == 35 && s.LastReasoning == 10 && s.LastTokens == 160, "response accounting");
+            File.AppendAllLines(path, new[] {
+                @"{""timestamp"":""2026-11-28T00:00:15Z"",""type"":""event_msg"",""payload"":{""type"":""task_complete"",""turn_id"":""a""}}",
+                @"{""timestamp"":""2026-11-28T00:00:16Z"",""type"":""event_msg"",""payload"":{""type"":""task_started"",""turn_id"":""b""}}",
+                first.Replace("r1", "late") });
+            s = monitor.Read(null).Select(null);
+            Check(s.Model == null && s.Effort == null && s.LastTokens == null && s.TurnTokens == null &&
+                s.DayTokens == 320 && s.LatestCompletion.Tokens == 160, "ignore stale model, preserve day totals");
+            File.AppendAllLines(path, new[] {
+                @"{""timestamp"":""2026-11-29T00:00:11Z"",""type"":""turn_context"",""payload"":{""turn_id"":""b"",""model"":""fallback""}}",
+                @"{""timestamp"":""2026-11-29T00:00:18Z"",""type"":""token_usage_record"",""payload"":{""turn_id"":""b"",""response_id"":""r2"",""usage"":{""total_tokens"":50},""thread_token_usage"":{""total_tokens"":410}}}" });
+            s = monitor.Read(null).Select(null);
+            Check(s.ReportedModel == null && s.Model == "fallback" && s.DayTokens == 50 &&
+                s.DayResponses == 1 && s.TurnTokens == 50, "new day without reported model");
+            var next = monitor.ReadDay(null, s.UsageDay);
+            Check(s.CarryTokens == 50 && s.Compactions == 1, "new context after compaction");
+            Check(next.DayTokens == 50 && next.DaySessions == 1 && next.DayModels[0].Value == 50 &&
+                next.DayModels[0].Key == "未提供模型", "daily totals use reported names only");
+            Check(monitor.ReadDay(null, s.UsageDay.AddDays(1)).DayTokens == 0, "midnight without a new event");
+            var slot = Start.AddDays(1).AddMinutes(1);
+            long reset = (long)(slot.AddHours(3) - new DateTimeOffset(1970,1,1,0,0,0,TimeSpan.Zero)).TotalSeconds;
+            for (int i=0; i<=8; i++)
+            {
+                var at = slot.AddSeconds(i*5);
+                string usage = "{\"timestamp\":\""+at.ToString("o")+"\",\"type\":\"token_usage_record\",\"payload\":{\"model\":\"m\",\"turn_id\":\"b\",\"response_id\":\"est"+i+"\",\"usage\":{\"total_tokens\":10000}}}";
+                string limit = Event(at,20+i/2).Replace("\"window_minutes\":300", "\"window_minutes\":300,\"resets_at\":"+(reset+i));
+                File.AppendAllLines(path, new[] {usage,limit});
+                s = monitor.Read(null).Select(null);
+                Check(s.CarryCost(at) == (i<8 ? null : "≈0.50%"), "cost estimate sampling");
+            }
+            Check(s.CarryCost(slot.AddHours(4)) == null, "expire old estimate");
+            File.AppendAllLines(path, new[] {Event(slot.AddMinutes(1),1).Replace("\"window_minutes\":300", "\"window_minutes\":300,\"resets_at\":"+(reset+18000))});
+            Check(monitor.Read(null).Select(null).CarryCost(slot.AddMinutes(1)) == null, "reset cost calibration");
+        }
+        Console.WriteLine("Passed decimal quota, model sources, daily rollover and duplicate response checks.");
     }
 
     private static string Event(DateTimeOffset at, int used)

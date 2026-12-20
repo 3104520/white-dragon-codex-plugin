@@ -11,8 +11,8 @@ using System.Windows.Media.Imaging;
 
 [assembly: AssemblyTitle("白龙额度 · Codex 插件")]
 [assembly: AssemblyDescription("由 Codex 启动接入加载的白龙额度插件")]
-[assembly: AssemblyVersion("4.0.1.0")]
-[assembly: AssemblyFileVersion("4.0.1.0")]
+[assembly: AssemblyVersion("4.1.2.0")]
+[assembly: AssemblyFileVersion("4.1.2.0")]
 
 namespace DragonQuota
 {
@@ -34,9 +34,9 @@ namespace DragonQuota
                 RenderPreview(args[1]);
                 return 0;
             }
-            if (args.Length == 2 && args[0] == "--render-panels")
+            if (args.Length == 2 && (args[0] == "--render-panels" || args[0] == "--render-insights"))
             {
-                RenderPanels(args[1]);
+                RenderPanels(args[1], args[0] == "--render-insights");
                 return 0;
             }
 
@@ -111,7 +111,7 @@ namespace DragonQuota
             WritePng(surface, width, height, path);
         }
 
-        private static void RenderPanels(string path)
+        private static void RenderPanels(string path, bool insights)
         {
             const int width = 856;
             const int height = 668;
@@ -119,7 +119,11 @@ namespace DragonQuota
             var sample = new LocalUsage {
                 Id = "preview", Model = "GPT-6", At = now, ContextUsed = 63200, ContextLimit = 512000,
                 TotalTokens = 792500, InputTokens = 782200, CacheRead = 699400,
-                Output = 10300, Reasoning = 2170, Turns = 3, Tools = 18, Compactions = 1
+                Output = 10300, Reasoning = 2170, Turns = 3, Tools = 18, Compactions = 1,
+                TurnTokens = 26150, TurnOutput = 1200, RequestedModel = "GPT-6", ReportedModel = "GPT-6",
+                Effort = "high", ReportedAt = now, LastInput = 24950, LastCached = 22400, LastOutput = 1200,
+                LastTokens = 26150, LastReasoning = 370, UsageDay = now.LocalDateTime.Date, DayResponses = 8,
+                DayTokens = 320000, ModelHistory = new[] { "12-18 13:20:00  用量  GPT-6" }
             };
             sample.LatestCompletion = new TurnSummary { At = now, Completed = true, Seconds = 34.2, Output = 1200, Tokens = 26150, Tools = 6 };
             var quota = new QuotaSample {
@@ -130,13 +134,13 @@ namespace DragonQuota
             var settings = new WidgetSettings();
             var art = new DragonArt(settings);
             var surface = new Canvas { Width = width, Height = height, Background = WidgetView.Paint("#F1EBF8") };
-            var caption = PanelTheme.Text("白龙额度   /   4.0     ·     界面预览，数值为演示数据", 13, PanelTheme.Muted, true);
+            var caption = PanelTheme.Text("白龙额度   /   4.1     ·     界面预览，数值为演示数据", 13, PanelTheme.Muted, true);
             Canvas.SetTop(caption, 14);
             Canvas.SetLeft(caption, 17);
             surface.Children.Add(caption);
-            RenderPage(surface, PanelPage.Summary, settings, art, sample, quota, now, 16);
+            RenderPage(surface, insights ? PanelPage.Usage : PanelPage.Summary, settings, art, sample, quota, now, 16);
             PanelTheme.Apply(ColorMode.Dark);
-            RenderPage(surface, PanelPage.Gallery, settings, art, sample, quota, now, 436);
+            RenderPage(surface, insights ? PanelPage.Routing : PanelPage.Gallery, settings, art, sample, quota, now, 436);
             PanelTheme.Apply(ColorMode.Light);
             WritePng(surface, width, height, path);
         }
@@ -146,7 +150,18 @@ namespace DragonQuota
         {
             var panel = new TelemetryPanel(settings, art, () => { }, () => { }, () => { });
             panel.SetPage(page);
-            panel.UpdateData(new SessionSnapshot { Recent = new[] { sample }, Quota = quota }, sample, quota, false, now);
+            panel.UpdateData(new SessionSnapshot { Recent = new[] { sample }, Quota = quota,
+                UsageDay = sample.UsageDay, DayResponses = 12, DaySessions = 2, DayTokens = 610000 }, sample, quota, false, now);
+            if (page == PanelPage.Usage)
+            {
+                var trend = new[] { 360000, 240000, 560000, 720000, 340000, 490000, 610000 };
+                var days = new object[trend.Length];
+                for (int i = 0; i < days.Length; i++)
+                    days[i] = new { day = now.AddDays(i-6).ToString("yyyy-MM-dd"), total = trend[i] };
+                var demo = new { periods = new[] { new { days = 7, onlyCodex = true, entries = 12, total = 3320000,
+                    trend = days, input = 420000, cached = 2800000, output = 100000, written = 0, reasoning = 20000 } } };
+                panel.ApplyArchive(CodexUsage.Parse(new JavaScriptSerializer().Serialize(demo)));
+            }
             var root = (FrameworkElement)panel.Content;
             panel.Content = null;
             panel.Close();

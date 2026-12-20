@@ -12,7 +12,7 @@ using System.Windows.Media;
 
 namespace DragonQuota
 {
-    internal enum PanelPage { Summary, Context, Plugins, Gallery, Settings }
+    internal enum PanelPage { Summary, Context, Plugins, Gallery, Settings, Usage, Routing }
 
     internal sealed partial class TelemetryPanel : Window
     {
@@ -27,7 +27,7 @@ namespace DragonQuota
         private readonly ScrollViewer _scroller;
         private readonly StackPanel _body = new StackPanel();
         private readonly DockPanel _toolbar = new DockPanel();
-        private readonly UniformGrid _tabs = new UniformGrid { Columns = 5 };
+        private readonly UniformGrid _tabs = new UniformGrid { Columns = 7 };
         private readonly Border _shell;
         private readonly Action<DragonPose> _preview;
         private readonly Image _avatar = new Image { Width = 38, Height = 38, Margin = new Thickness(0, 0, 9, 0) };
@@ -89,6 +89,7 @@ namespace DragonQuota
             IsVisibleChanged += (sender, args) => {
                 _rim.SetVisible(IsVisible);
                 if (IsVisible && Page == PanelPage.Plugins) LoadPlugins(false);
+                if (IsVisible && Page == PanelPage.Usage) LoadArchive(false);
             };
             Closed += (sender, args) => { _closed = true; _rim.SetVisible(false); };
             _toolbar.Margin = new Thickness(2, 0, 0, 10);
@@ -110,8 +111,9 @@ namespace DragonQuota
             PreviewKeyDown += (sender, args) => {
                 if (args.Key == Key.Escape && (_sessionPicker == null || !_sessionPicker.IsDropDownOpen)) Hide();
                 else if (args.Key == Key.F5 && Page == PanelPage.Plugins) LoadPlugins(true);
+                else if (args.Key == Key.F5 && Page == PanelPage.Usage) LoadArchive(true);
                 else if (args.Key == Key.F5 && !_loading) _refetch();
-                else if (Keyboard.Modifiers == ModifierKeys.Control && args.Key >= Key.D1 && args.Key <= Key.D5)
+                else if (Keyboard.Modifiers == ModifierKeys.Control && args.Key >= Key.D1 && args.Key <= Key.D7)
                     SetPage((PanelPage)((int)args.Key - (int)Key.D1));
                 else return;
                 args.Handled = true;
@@ -155,6 +157,8 @@ namespace DragonQuota
             if (page == PanelPage.Summary) _copy = AddHeaderButton("\uE8C8", "复制额度摘要", CopyQuota);
             if (page == PanelPage.Plugins)
                 _refresh = AddHeaderButton("\uE72C", "刷新插件列表  F5", () => LoadPlugins(true));
+            else if (page == PanelPage.Usage)
+                _refresh = AddHeaderButton("\uE72C", "刷新用量  F5", () => LoadArchive(true));
             else if (page == PanelPage.Summary || page == PanelPage.Context)
                 _refresh = AddHeaderButton("\uE72C", "立即刷新  F5", _refetch);
             DockPanel.SetDock(_avatar, Dock.Left);
@@ -165,7 +169,7 @@ namespace DragonQuota
             heading.Children.Add(_syncText);
             _toolbar.Children.Add(heading);
 
-            string[] labels = { "概览", "会话", "插件", "表情", "设置" };
+            string[] labels = { "概览", "会话", "插件", "表情", "设置", "用量", "路由" };
             foreach (PanelPage tab in Enum.GetValues(typeof(PanelPage)))
             {
                 string label = labels[(int)tab];
@@ -173,11 +177,13 @@ namespace DragonQuota
                 button.Background = tab == page ? PanelTheme.Paper : Brushes.Transparent;
                 button.Foreground = tab == page ? PanelTheme.Purple : PanelTheme.Muted;
                 button.BorderBrush = tab == page ? PanelTheme.Line : Brushes.Transparent;
-                button.Padding = new Thickness(2, 6, 2, 6);
+                button.Padding = new Thickness(0, 6, 0, 6);
                 button.ToolTip = label + "   Ctrl+" + ((int)tab + 1);
                 AutomationProperties.SetName(button, label + (tab == page ? "，当前页" : ""));
                 _tabs.Children.Add(button);
             }
+            if (page == PanelPage.Usage) BuildUsage();
+            if (page == PanelPage.Routing) BuildRouting();
             if (page == PanelPage.Settings)
             {
                 _preferences = new SettingsView(_settings, _art, _changed);
@@ -260,7 +266,7 @@ namespace DragonQuota
             UpdateHeader();
             if (_refresh != null)
             {
-                bool waiting = Page == PanelPage.Plugins ? _plugins.Loading : _loading;
+                bool waiting = Page == PanelPage.Plugins ? _plugins.Loading : Page == PanelPage.Usage ? _archiveBusy : _loading;
                 _refresh.IsEnabled = !waiting;
                 _refresh.Content = waiting ? "\uE895" : "\uE72C";
             }
@@ -271,6 +277,8 @@ namespace DragonQuota
             }
             if (Page == PanelPage.Summary) RenderSummary();
             if (Page == PanelPage.Context) RenderContext();
+            if (Page == PanelPage.Routing || Page == PanelPage.Usage) UpdateLiveCard();
+            if (Page == PanelPage.Usage && IsVisible) LoadArchive(false);
             if (Page == PanelPage.Plugins) _plugins.UpdateSession(_session, _cloudQuery);
             if (_preferences != null) _preferences.UpdateBubblePreview(_quota, _session, _loading, _at, _quotaStatus);
         }

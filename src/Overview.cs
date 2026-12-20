@@ -147,7 +147,8 @@ namespace DragonQuota
             }
             var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             middle.Children.Add(Centered(WidgetView.WindowName(window), 12, PanelTheme.Muted, false));
-            middle.Children.Add(Centered(expired ? "待同步" : WidgetView.Percent(value), expired ? 15 : 21, expired ? PanelTheme.Muted : _rim.QuotaInk, true));
+            string number = WidgetView.Percent(value);
+            middle.Children.Add(Centered(expired ? "待同步" : number, expired ? 15 : number.Length >= 6 ? 17 : 20, expired ? PanelTheme.Muted : _rim.QuotaInk, true));
             dial.Children.Add(middle);
             stack.Children.Add(dial);
             string reset = expired ? "等待更新" : WidgetView.ResetText(window, _at);
@@ -160,6 +161,8 @@ namespace DragonQuota
                 stack.Children.Add(Centered(at, 11.5, PanelTheme.Muted, false));
                 stack.ToolTip = WidgetView.WindowName(window) + "额度 · " + reset + "\n" + local.ToString("yyyy-MM-dd HH:mm:ss");
             }
+            if (value == Math.Truncate(value))
+                stack.ToolTip = (stack.ToolTip == null ? "" : stack.ToolTip + "\n") + "来源提供整数百分比，末尾的 0 仅用于统一显示。";
             return stack;
         }
 

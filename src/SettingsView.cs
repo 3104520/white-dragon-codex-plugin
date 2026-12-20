@@ -46,7 +46,7 @@ namespace DragonQuota
             UpdateQuiet();
             Group("提醒与同步");
             AddCorners();
-            var shortcuts = PanelTheme.Text("中键打开设置，Ctrl + 滚轮调整大小。面板内按 Ctrl + 1–5 切换页面，F5 刷新，Esc 收起。", 12, PanelTheme.Muted);
+            var shortcuts = PanelTheme.Text("中键打开设置，Ctrl + 滚轮调整大小。面板内按 Ctrl + 1–7 切换页面，F5 刷新，Esc 收起。", 12, PanelTheme.Muted);
             shortcuts.TextWrapping = TextWrapping.Wrap;
             shortcuts.Margin = new Thickness(0, 8, 0, 0);
             Children.Add(shortcuts);

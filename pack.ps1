@@ -18,6 +18,7 @@ $files = @(
     'README.md',
     'docs/mascot.png',
     'docs/preview.png',
+    'docs/insights.png',
     'licenses/DragonCodexBoot-MIT.txt',
     'startup/bin/WhiteDragonStartup.exe',
     'marketplace/.agents/plugins/marketplace.json',
@@ -26,7 +27,12 @@ $files = @(
     'marketplace/plugins/white-dragon/assets/dragon.png',
     'marketplace/plugins/white-dragon/assets/fonts/ResourceHanRoundedCN-Regular.ttf',
     'marketplace/plugins/white-dragon/assets/fonts/Resource-Han-Rounded-OFL.txt',
-    'marketplace/plugins/white-dragon/runtime/DragonQuota.Plugin.dll'
+    'marketplace/plugins/white-dragon/runtime/DragonQuota.Plugin.dll',
+    'marketplace/plugins/white-dragon/insights/insights.mjs',
+    'marketplace/plugins/white-dragon/insights/lmfpd.mjs',
+    'marketplace/plugins/white-dragon/insights/unified_bank.json',
+    'marketplace/plugins/white-dragon/insights/shared_detector.bin',
+    'marketplace/plugins/white-dragon/insights/Dubias-MIT.txt'
 )
 
 try {

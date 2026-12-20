@@ -508,7 +508,7 @@ namespace DragonQuota
             return minutes + " 分后重置";
         }
 
-        public static string Percent(double value) { return value.ToString("0.#", Culture) + "%"; }
+        public static string Percent(double value) { return value.ToString("0.0#", Culture) + "%"; }
 
         public static string Compact(long value)
         {

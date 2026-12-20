@@ -25,6 +25,7 @@ internal static class WidgetTests
     private static void Run(string output)
     {
         var now = DateTimeOffset.Now;
+        Assert(WidgetView.Percent(7.25) == "7.25%" && WidgetView.Percent(70) == "70.0%", "preserve decimal percentages");
         var sample = new QuotaSample {
             Name = "Codex", At = now, FromService = true,
             Short = new RateWindow { Minutes = 300, Remaining = 65, ResetsAt = now.AddHours(4) },
@@ -79,6 +80,33 @@ internal static class WidgetTests
         Console.WriteLine("Checked " + count + " readable layouts and unchanged drag positions at 100%, 125%, 150%, 175% and 200%.");
         CheckFeatures(output, sample, usage, now);
         CheckPanels(output, sample, usage, now);
+        var live = new LocalUsage { Model = "gpt-6.3-astra", TurnOpen = true, TurnTokens = 13571000,
+            ContextUsed = 136405, ContextLimit = 475000, Compactions = 3, CarryTokens = 136405,
+            RecentSpeed = 52.7, SpeedAt = now, EstimateAt = now.AddSeconds(-2), EstimateReset = now.AddHours(1),
+            EstimateModel = "gpt-6.3-astra", PointsPerToken = .52/136405 };
+        foreach (int width in new[] { 482, 545, 595, 620, 665, 690, 730 })
+        {
+            PanelTheme.Apply(width == 620 ? ColorMode.Dark : ColorMode.Light);
+            var bar = new StatsWindow();
+            bar.Fit(width);
+            bar.UpdateUsage(live);
+            bar.UpdateQuota(sample, now, 15);
+            var content = (FrameworkElement)bar.Content;
+            bar.Content = null;
+            Save(content, new Size(width, 20), Path.Combine(output, "stats-" + width + ".png"));
+            if (width == 730)
+            {
+                var bmp = new RenderTargetBitmap(913,25,120,120,PixelFormats.Pbgra32);
+                bmp.Render(content);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bmp));
+                using (var file = File.Create(Path.Combine(output, "stats-125.png"))) png.Save(file);
+            }
+            var texts = Find<TextBlock>(content).Where(t => t.ActualWidth > 0).Select(t => t.Text).ToArray();
+            Assert(texts.Any(t => t.Contains("52.7 tok/s")) && texts.Any(t => t.Contains("压缩 3 次")) &&
+                texts.Any(t => t.Contains("≈136.4K tok · ≈0.52%")), "stats at " + width);
+            bar.Close();
+        }
     }
 
     private static void CheckFeatures(string folder, QuotaSample sample, LocalUsage usage, DateTimeOffset now)
@@ -130,7 +158,7 @@ internal static class WidgetTests
         view.ShowBubble(BubbleMode.Limits);
         view.SetLimits(low, usage, false, now, null, "test", 10080);
         var displayed = String.Concat(Label(view, "_value").Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text));
-        Assert(displayed.Contains("10%") && Label(view, "_heading").Text.Contains("每周"), "weekly warning points at correct number " + Label(view, "_heading").Text + "/" + displayed);
+        Assert(displayed.Contains("10.0%") && Label(view, "_heading").Text.Contains("每周"), "weekly warning points at correct number " + Label(view, "_heading").Text + "/" + displayed);
         low.Short.Remaining = 4;
         Assert(warning.Observe(low, now, 15) == low.Short, "independent window");
         var bounds = new NativeWindows.Bounds { Left = 0, Top = 0, Right = 1600, Bottom = 900 };
@@ -159,7 +187,22 @@ internal static class WidgetTests
     private static void CheckPanels(string folder, QuotaSample quota, LocalUsage session, DateTimeOffset now)
     {
         session.Id = "test-session";
-        session.Model = "Codex";
+        session.Model = session.ReportedModel = "gpt-6.3-astra";
+        session.RequestedModel = "gpt-6.3-astra";
+        session.Effort = "high";
+        session.ModelHistory = new[] { "12-20 09:08:07  用量  gpt-6.3-astra" };
+        session.TurnStarted = now.AddMinutes(-2);
+        session.LastTokens = 1587;
+        session.LastInput = 1500;
+        session.LastCached = 1400;
+        session.LastOutput = 87;
+        session.LastReasoning = 32;
+        session.TurnTokens = 32200;
+        session.TurnOutput = 322;
+        session.ReportedAt = now;
+        session.UsageDay = now.LocalDateTime.Date;
+        session.DayResponses = 8;
+        session.DayTokens = 4231880;
         session.Turns = 8;
         session.Tools = 24;
         session.InputTokens = 1200;
@@ -167,7 +210,8 @@ internal static class WidgetTests
         session.RecentTurns = Enumerable.Range(1,8).Select(n => new TurnSummary { At = now.AddMinutes(-n), Completed = n != 2, Tokens = 800 * n, Tools = n }).ToArray();
         session.NamedTools = new[] { new KeyValuePair<string,int>("demo.tool",10) };
         session.TopTools = session.NamedTools;
-        var snapshot = new SessionSnapshot { Recent = new[] { session }, Quota = quota };
+        var snapshot = new SessionSnapshot { Recent = new[] { session }, Quota = quota, UsageDay = now.LocalDateTime.Date,
+            DayResponses = 14, DaySessions = 3, DayTokens = 5340102 };
         var settings = new WidgetSettings { Theme = ColorMode.Light };
         PanelTheme.Apply(settings.Theme);
         var art = new DragonArt(settings);
@@ -177,6 +221,8 @@ internal static class WidgetTests
             () => {}, () => {}, p => selected = p);
         panel.UpdateData(snapshot, session, quota, false, now, "接口 · 刚刚");
         var root = (FrameworkElement)panel.Content;
+        var fake = CodexUsage.Parse(@"{""periods"":[{""days"":7,""onlyCodex"":true,""entries"":6,""total"":23456789,""input"":320000,""output"":25000,""cached"":23111789,""written"":0,""reasoning"":123,""cost"":23.9,""costKnown"":true,""models"":[{""name"":""sample-model"",""tokens"":23456789}],""trend"":[{""day"":""12-19"",""total"":13456789},{""day"":""12-20"",""total"":10000000}]}]}");
+        panel.ApplyArchive(fake);
         panel.Content = null;
         var plugins = (PluginView)typeof(TelemetryPanel).GetField("_plugins", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(panel);
         plugins.Finish(new[] { new InstalledPlugin { Name="demo", Source="local", Version="1.0", Enabled=true },
@@ -203,6 +249,29 @@ internal static class WidgetTests
                     png.Frames.Add(BitmapFrame.Create(bitmap));
                     using (var file = File.Create(Path.Combine(folder, theme + "-" + page + "-" + width + ".png"))) png.Save(file);
                     Assert(Find<Button>(root).Count() >= 6, "tab buttons rendered");
+                }
+                if (page == PanelPage.Usage)
+                {
+                    Assert(Find<TextBlock>(root).Any(t => t.Text == "23,456,789 tok") &&
+                        Find<TextBlock>(root).Any(t => t.Text == "sample-model"), "archive and model chart");
+                    Click(root,"今日");
+                    Assert(Find<TextBlock>(root).Any(t => t.Text.Contains("尚无归档")), "empty archive");
+                    Click(root,"7 天");
+                }
+                if (page == PanelPage.Routing)
+                {
+                    Assert(Find<TextBox>(root).Count() == 6, "three sample fields and lengths");
+                    Click(root,"分析已有样本");
+                    Assert(Find<TextBlock>(root).Any(t => t.Text.Contains("至少一份")), "empty samples");
+                    Click(root,"清空");
+                    Assert(!Find<TextBlock>(root).Any(t => t.Text.Contains("至少一份")), "clear results");
+                    Find<TextBox>(root).First(t => t.MaxLength == 10000).Text = "12 88 72";
+                    panel.SetPage(PanelPage.Summary);
+                    panel.SetPage(PanelPage.Routing);
+                    root.UpdateLayout();
+                    Assert(Find<TextBox>(root).Any(t => t.Text == "12 88 72"), "keep samples while switching views");
+                    Click(root,"清空");
+                    Assert(!Find<TextBox>(root).Any(t => t.Text == "12 88 72"), "clear samples");
                 }
                 if (page == PanelPage.Gallery)
                 {
@@ -233,13 +302,15 @@ internal static class WidgetTests
                     Assert(motion != settings.Motion, "motion toggle");
                     Click(root, theme == ColorMode.Light ? "月夜" : "云白");
                     Assert(PanelTheme.Dark != (theme == ColorMode.Dark), "theme changes");
+                    Click(root, theme == ColorMode.Light ? "云白" : "月夜");
                     Click(root, "概览");
                     Assert(panel.Page == PanelPage.Summary, "tab click");
                 }
             }
         }
         panel.Close();
-        Console.WriteLine("Passed 20 WPF panel renders, navigation, theme switch, gallery, plugin filter, motion and presets.");
+        Console.WriteLine("Passed {0} WPF panel renders, navigation, theme switch, gallery, plugin filter, motion and presets.",
+            4 * Enum.GetValues(typeof(PanelPage)).Length);
     }
 
     private static TextBlock Label(WidgetView view, string name)
